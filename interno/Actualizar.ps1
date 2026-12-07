@@ -23,7 +23,8 @@ try {
   if (-not $zip) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $zip = Join-Path $trabajo 'nueva.zip'
-    Invoke-WebRequest "https://github.com/$Repo/archive/refs/tags/$Etiqueta.zip" -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'QuietRadianes' }
+    # El ZIP que se adjunta a cada versión (no el del código): así el código no necesita ser público.
+    Invoke-WebRequest "https://github.com/$Repo/releases/download/$Etiqueta/QuietRadianes-$($Etiqueta -replace '^v', '').zip" -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'QuietRadianes' }
   }
   $sacado = Join-Path $trabajo 'zip'
   Expand-Archive $zip -DestinationPath $sacado -Force
