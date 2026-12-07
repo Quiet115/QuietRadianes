@@ -255,6 +255,7 @@ function Set-RatonSobreEmpreSis([int]$x, [int]$y) {
   Start-Sleep -Milliseconds 200
   Anotar-Detalle "ratón en pantalla $x,$y; proceso ahí $([Win]::ProcesoEn($x, $y)), EmpreSis $($script:idProceso)"
   if (-not (Esperar-Hasta { if ([Win]::ProcesoEn($x, $y) -eq $script:idProceso) { $true } } 4000)) {
+    $script:interrumpido = $true   # no hubo clic: se puede repetir
     throw 'Hay otra ventana tapando EmpreSis donde tenía que hacer clic. Quítala y vuelve a ejecutar (no hice clic).'
   }
 }
@@ -264,6 +265,7 @@ function Send-ClicReal($h, $p) {
   Set-RatonSobreEmpreSis $q.X $q.Y
   $donde = New-Object Win+POINT; [void][Win]::GetCursorPos([ref]$donde)
   if ([Math]::Abs($donde.X - $q.X) -gt 3 -or [Math]::Abs($donde.Y - $q.Y) -gt 3) {
+    $script:interrumpido = $true   # no hubo clic: se puede repetir
     throw "El ratón se movió antes del clic (está en $($donde.X),$($donde.Y) y debía estar en $($q.X),$($q.Y)). No hice clic."
   }
   [Win]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
@@ -422,6 +424,43 @@ function Close-Cuadro($cuadro) {
   if (-not (Get-Cuadro)) { return }
   $cerrado = Invoke-Boton $cuadro 'cancelar' { -not (Get-Cuadro) }
   if (-not $cerrado) { throw 'No pude cancelar el cuadro del evento: pulsa Cancelar tú.' }
+}
+
+function Test-Parar {
+  $parar = ([Win]::GetAsyncKeyState(0x1B) -band 0x8000) -ne 0
+  if ($ArchivoParar -and (Test-Path $ArchivoParar)) { $parar = $true }
+  try { while ([Console]::KeyAvailable) { if ([Console]::ReadKey($true).Key -eq 'Q') { $parar = $true } } }
+  catch [System.InvalidOperationException] { }
+  $parar
+}
+
+# Alguien está usando el equipo: se espera a que el ratón lleve 3 segundos quieto y sin botones pulsados.
+function Wait-RatonQuieto {
+  $fin = (Get-Date).AddMinutes(5)
+  $antes = New-Object Win+POINT; [void][Win]::GetCursorPos([ref]$antes)
+  $desde = Get-Date
+  while ((Get-Date) -lt $fin) {
+    Start-Sleep -Milliseconds 200
+    if (Test-Parar) { return 'parar' }
+    $ahora = New-Object Win+POINT; [void][Win]::GetCursorPos([ref]$ahora)
+    $pulsado = (([Win]::GetAsyncKeyState(0x01) -bor [Win]::GetAsyncKeyState(0x02)) -band 0x8000) -ne 0
+    if ($pulsado -or $ahora.X -ne $antes.X -or $ahora.Y -ne $antes.Y) { $antes = $ahora; $desde = Get-Date }
+    elseif (((Get-Date) - $desde).TotalSeconds -ge 3) { return 'quieto' }
+  }
+  'sigue'
+}
+
+# Antes de repetir una factura interrumpida se cierra lo que haya quedado abierto (sin aceptar nada),
+# para volver a abrirlo y comprobar de nuevo qué factura y qué evento muestra.
+function Reset-Pantalla {
+  [void][Win]::SetForegroundWindow($script:principal)
+  $archivo = Get-VentanaArchivo
+  if ($archivo) {
+    [void][Win]::PostMessage($archivo, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # cerrar = cancelar
+    [void](Esperar-Hasta { -not (Get-VentanaArchivo) } 5000)
+  }
+  $cuadro = Get-Cuadro
+  if ($cuadro) { Close-Cuadro $cuadro }
 }
 
 # Busca en la parte visible de la lista la fila cuyo CUFE empieza como el de la factura.
@@ -729,6 +768,9 @@ try {
   $cola = New-Object System.Collections.ArrayList
   foreach ($f in $elegidas) { [void]$cola.Add($f) }
   $reintentadas = @{}
+  $pausas = @{}      # interrupciones por factura
+  $previos = @{}     # eventos ya enviados antes de la interrupción
+  $limpiar = $false
   for ($n = 1; $n -le $cola.Count; $n++) {
     $f = $cola[$n - 1]
     $reintento = $n -gt $elegidas.Count
@@ -739,7 +781,8 @@ try {
     Write-Host ''
     Anotar "[$n/$($cola.Count)] $($f.Factura) - $($f.Proveedor)$(if ($reintento) { ' (segundo intento)' })" 'White'
     if ($reintento) { Start-Sleep -Seconds 15 }   # darle un respiro a la DIAN
-    $enviados = @()
+    $enviados = @($previos[$f.Archivo] | Where-Object { $_ })
+    $script:interrumpido = $false
     $yaCargada = $false
     $saltar = $false
     $resultado = ''
@@ -747,6 +790,7 @@ try {
     $origen = $f.Origen
     $estado = ''
     try {
+      if ($limpiar) { $limpiar = $false; Reset-Pantalla }
       if ($XmlGenerados -and (Split-Path $origen) -ne $XmlGenerados) {
         $copia = Join-Path $XmlGenerados $f.Archivo
         if (-not (Test-Path $copia)) { Copy-Item $origen $copia }
@@ -799,11 +843,7 @@ try {
           throw "no entiendo el evento que muestra ($($c.Leido))"
         }
         $c.Foto.Save((Join-Path $salida "$($f.Factura)-$($c.Codigo).png"))
-        $parar = ([Win]::GetAsyncKeyState(0x1B) -band 0x8000) -ne 0
-        if ($ArchivoParar -and (Test-Path $ArchivoParar)) { $parar = $true }
-        try { while ([Console]::KeyAvailable) { if ([Console]::ReadKey($true).Key -eq 'Q') { $parar = $true } } }
-        catch [System.InvalidOperationException] { }
-        if ($parar) { Close-Cuadro $c.Ventana; throw 'detenido a petición' }
+        if (Test-Parar) { Close-Cuadro $c.Ventana; throw 'detenido a petición' }
         if ($Simulacro) {
           Anotar "habría aceptado el $($c.Codigo) (simulacro: cancelo)"
           Close-Cuadro $c.Ventana
@@ -853,13 +893,27 @@ try {
       Anotar "$($f.Factura): $resultado" $(if ($estado -in 'revisar', 'rechazada') { 'Yellow' } else { 'Green' })
     } catch {
       $motivo = $_.Exception.Message
+      if ($script:interrumpido -and [int]$pausas[$f.Archivo] -lt 5) {
+        $pausas[$f.Archivo] = [int]$pausas[$f.Archivo] + 1
+        $previos[$f.Archivo] = $enviados
+        Anotar "$($f.Factura): se movió el ratón o algo tapó EmpreSis (no hice ese clic). Sigo cuando el ratón quede quieto." 'Yellow'
+        $espera = Wait-RatonQuieto
+        if ($espera -eq 'quieto') {
+          Anotar "$($f.Factura): la reviso de nuevo y continúo"
+          $limpiar = $true
+          $n--      # la misma factura otra vez
+          continue
+        }
+        if ($espera -eq 'parar') { try { Reset-Pantalla } catch { } }   # no dejar el cuadro abierto
+        $motivo = if ($espera -eq 'parar') { 'detenido a petición' } else { 'el ratón no dejó de moverse en 5 minutos' }
+      }
       Add-Historial $f ($enviados -join ' ') "detenida: $motivo"
-      $hechos = if ($enviados) { " (se enviaron $($enviados -join ', '))" } else { '' }
+      $yaEnviados = if ($enviados) { " (se enviaron $($enviados -join ', '))" } else { '' }
       if ($saltar) {
         $resultado = "NO REVISADA: $motivo"
         Anotar "$($f.Factura): $resultado" 'Yellow'
       } else {
-        $resultado = "AQUÍ SE DETUVO: $motivo$hechos"
+        $resultado = "AQUÍ SE DETUVO: $motivo$yaEnviados"
         $cortado = $motivo
       }
     }
