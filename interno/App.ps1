@@ -381,6 +381,8 @@ function Update-Avance {
     }
     elseif ($linea -match '^aceptado (\d+)') { $avPaso.Text = "Enviando el $($Matches[1]) a la DIAN..." }
     elseif ($linea -match '^fallo de la DIAN') { $avPaso.Text = 'La DIAN no recibió ese evento. Sigo con la siguiente.' }
+    elseif ($linea -match 'se movió el ratón') { $avPaso.Text = 'Se movió el ratón: sigo cuando quede quieto.' }
+    elseif ($linea -match ': la reviso de nuevo y continúo') { $avPaso.Text = 'Continúo con la misma factura...' }
     elseif ($linea -match '^ya estaba cargada') { $avPaso.Text = 'Ya estaba cargada: reviso sus eventos...' }
     elseif ($linea -match '^No veo la pantalla') { $avPaso.Text = 'No veo la pantalla. No minimices la conexión remota.' }
     elseif ($linea -match '^PARADO: (.+?)( \(línea \d+\))?$') { $script:parado = $Matches[1] }
@@ -430,6 +432,16 @@ function Start-Envio {
   $relojEnvio.Start()
 }
 
+# Cuando el envío necesita que alguien lo mire: campanita cada 20 segundos hasta cerrar el aviso.
+$relojAlarma = New-Object System.Windows.Forms.Timer
+$relojAlarma.Interval = 20000
+$relojAlarma.add_Tick({ Start-Campanita })
+function Show-Alarma([string]$texto, [string]$tipo) {
+  Start-Campanita
+  $relojAlarma.Start()
+  try { Show-Mensaje $texto $tipo } finally { $relojAlarma.Stop() }
+}
+
 function Complete-Envio {
   $relojEnvio.Stop()
   Update-Avance
@@ -474,9 +486,12 @@ function Complete-Envio {
   $botonEnviar.Text = '&Enviar a la DIAN'
   $aviso.Text = if ($filas.Count) { 'Pulsa "Recargar lista" para ver lo que queda por subir.' } else { '' }
 
-  if ($script:parado) { Show-Mensaje "Se detuvo:`n`n$($script:parado)" 'Warning' }
-  elseif (-not $script:terminado) { Show-Mensaje 'El envío se cortó sin terminar. Revisa en EmpreSis qué quedó enviado antes de repetir.' 'Error' }
   $script:motor = $null
+  # Si la persona pulsó Detener, está delante: no hace falta alarma.
+  if ($script:parado -like 'detenido a petición*') { Show-Mensaje "Se detuvo:`n`n$($script:parado)" 'Warning' }
+  elseif ($script:parado) { Show-Alarma "Se detuvo:`n`n$($script:parado)" 'Warning' }
+  elseif (-not $script:terminado) { Show-Alarma 'El envío se cortó sin terminar. Revisa en EmpreSis qué quedó enviado antes de repetir.' 'Error' }
+  elseif ($mal) { Show-Alarma "Terminó, pero quedaron $(Format-Cuantas $mal) por revisar. Mira lo marcado en la lista." 'Warning' }
 }
 
 $relojEnvio = New-Object System.Windows.Forms.Timer

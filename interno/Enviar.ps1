@@ -949,7 +949,7 @@ try {
   }
   Write-Host ''
   Anotar "PARADO: $($_.Exception.Message) (línea $($_.InvocationInfo.ScriptLineNumber))" 'Red'
-  [Console]::Beep(400, 500)
+  if (-not $SinConsola) { Start-Campanita }   # con la aplicación, la alarma la da ella
   Write-Host "Detalle y capturas en: $salida"
   $fallo = $true
 }

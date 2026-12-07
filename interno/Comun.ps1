@@ -45,3 +45,31 @@ function Get-CarpetasProbables([string]$deEmpreSis, [string]$actual) {
   }
   $lista
 }
+
+# Campanita suave de dos tonos (la misma de la extensión). Va como sonido de Windows, que sí se oye por
+# Escritorio remoto; [Console]::Beep normalmente no.
+function Start-Campanita {
+  try {
+    if (-not $script:campanita) {
+      $hz = 22050; $total = [int]($hz * 1.1)
+      $datos = New-Object IO.MemoryStream
+      $w = New-Object IO.BinaryWriter($datos)
+      $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36 + $total * 2))
+      $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write([int]16); $w.Write([int16]1); $w.Write([int16]1)
+      $w.Write([int]$hz); $w.Write([int]($hz * 2)); $w.Write([int16]2); $w.Write([int16]16)
+      $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]($total * 2))
+      for ($i = 0; $i -lt $total; $i++) {
+        $t = $i / $hz; $v = 0.0
+        foreach ($nota in @(@(659.25, 0.0), @(880.0, 0.22))) {
+          $s = $t - $nota[1]
+          if ($s -ge 0) { $v += 0.22 * [Math]::Min(1.0, $s / 0.02) * [Math]::Exp(-4 * $s) * [Math]::Sin(2 * [Math]::PI * $nota[0] * $s) }
+        }
+        $w.Write([int16]($v * 32767))
+      }
+      $datos.Position = 0
+      $script:campanita = New-Object System.Media.SoundPlayer($datos)
+      $script:campanita.Load()
+    }
+    $script:campanita.Play()
+  } catch { }   # sin altavoces no pasa nada
+}
