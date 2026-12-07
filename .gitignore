@@ -18,3 +18,9 @@
 !interno/plantillas/carpeta.png
 !interno/plantillas/aceptar.png
 !interno/plantillas/cancelar.png
+!instalador/
+!instalador/Cargo.toml
+!instalador/Cargo.lock
+!instalador/build.rs
+!instalador/src/
+!instalador/src/main.rs

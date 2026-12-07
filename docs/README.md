@@ -6,9 +6,11 @@ Aplicación para Windows que envía a la DIAN, desde EmpreSis, los eventos 030 (
 
 ## Instalar
 
-1. Descarga el ZIP de la [última versión](https://github.com/Quiet115/QuietRadianes/releases/latest) y extráelo completo.
-2. Abre `Instalar.bat`. No pide permisos de administrador.
-3. Queda el icono **QuietRadianes** en el escritorio.
+1. Descarga `QuietRadianes-Instalar.exe` de la [última versión](https://github.com/Quiet115/QuietRadianes/releases/latest) y ábrelo.
+2. Si Windows muestra *Windows protegió su PC*, pulsa **Más información** y **Ejecutar de todas formas**. Sale porque el programa no está firmado.
+3. Responde **Sí**. No pide permisos de administrador y deja el icono **QuietRadianes** en el escritorio.
+
+Si el antivirus no deja usar el `.exe`, descarga el ZIP de la misma página, extráelo completo y abre `Instalar.bat`.
 
 Se instala en el equipo donde está abierto EmpreSis.
 

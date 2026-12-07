@@ -1,0 +1,13 @@
+[package]
+name = "quietradianes-instalar"
+version = "1.0.1"
+edition = "2021"
+
+# Sin dependencias: solo la biblioteca estandar.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"

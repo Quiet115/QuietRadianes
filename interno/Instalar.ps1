@@ -3,9 +3,20 @@ param(
   [string]$Destino = (Join-Path $env:LOCALAPPDATA 'QuietRadianes'),
   [switch]$SinAccesos,    # para pruebas: no crea iconos ni entrada de desinstalación
   [switch]$SinAbrir,
-  [switch]$SinPausa
+  [switch]$SinPausa,
+  [switch]$Ventana        # lo usa el instalador .exe: pregunta y avisa con ventanas, sin consola
 )
 $ErrorActionPreference = 'Stop'
+if ($Ventana) {
+  $SinPausa = $true
+  Add-Type -AssemblyName System.Windows.Forms
+  [System.Windows.Forms.Application]::EnableVisualStyles()
+}
+function Show-Cuadro([string]$texto, [string]$botones = 'OK', [string]$icono = 'Information') {
+  $delante = New-Object System.Windows.Forms.Form   # para que el aviso no quede detrás de otras ventanas
+  $delante.TopMost = $true
+  try { [System.Windows.Forms.MessageBox]::Show($delante, $texto, 'QuietRadianes', $botones, $icono) } finally { $delante.Dispose() }
+}
 try {
   Write-Host ''
   Write-Host '== Instalar QuietRadianes ==' -ForegroundColor Green
@@ -20,6 +31,7 @@ try {
   if ((Test-Path $marca) -and [version](Get-Content $marca -Raw).Trim() -gt [version]$version) {
     throw "En este equipo ya hay una versión más nueva que la de esta carpeta ($version). No se cambió nada."
   }
+  if ($Ventana -and (Show-Cuadro "¿Instalar QuietRadianes $version en este equipo?" 'YesNo' 'Question') -ne 'Yes') { exit 0 }
   if ($PSScriptRoot -ne $interno) {
     New-Item -ItemType Directory $interno -Force | Out-Null
     Copy-Item (Join-Path $PSScriptRoot '*') $interno -Recurse -Force
@@ -57,6 +69,10 @@ try {
   Write-Host "Listo: versión $version instalada." -ForegroundColor Green
   if (-not $SinAccesos) { Write-Host 'Quedó el icono "QuietRadianes" en el escritorio. Desde ahora se abre desde ahí.' }
   Write-Host 'La carpeta que descargaste ya se puede borrar.'
+  if ($Ventana) {
+    $icono = if ($SinAccesos) { '' } else { "`n`nEl icono quedó en el escritorio." }
+    [void](Show-Cuadro "QuietRadianes $version quedó instalada.$icono")
+  }
   if (-not $SinAbrir) {
     Write-Host 'Abriendo la aplicación...'
     Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $interno 'App.ps1')`"" -WindowStyle Hidden -WorkingDirectory $Destino
@@ -64,6 +80,7 @@ try {
 } catch {
   Write-Host ''
   Write-Host "No se pudo instalar: $($_.Exception.Message)" -ForegroundColor Red
+  if ($Ventana) { [void](Show-Cuadro "No se pudo instalar:`n`n$($_.Exception.Message)" 'OK' 'Warning'); exit 2 }
   $fallo = $true
 }
 if (-not $SinPausa) { Write-Host ''; Read-Host 'Pulsa Enter para cerrar' | Out-Null }

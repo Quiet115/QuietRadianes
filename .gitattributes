@@ -5,3 +5,4 @@
 *.ico binary
 .gitignore export-ignore
 .gitattributes export-ignore
+instalador export-ignore
