@@ -24,11 +24,13 @@ Mientras trabaja no uses EmpreSis ni minimices la conexión remota. Para parar, 
 
 Las facturas completas pasan a la subcarpeta `RADIAN HECHOS`. **Ver resultados** abre el registro y las capturas tomadas antes de cada envío.
 
+Si EmpreSis pregunta *¿Desea Generar una nueva Entrada por Compras?*, la aplicación responde siempre **No**. Si un evento falla (*FIRMADO-ENVIADO-FALLIDO*), cierra el aviso, deja esa factura en la carpeta y sigue con las demás y la reintenta una vez al final; si fallan tres seguidas, se detiene.
+
 Antes de aceptar cada evento, el programa lee en pantalla el número de la factura y el código del evento. Si no coinciden o aparece una ventana que no conoce, cancela y no envía.
 
 ## Actualizar
 
-Cuando hay una versión nueva aparece un enlace arriba a la derecha. Nada se actualiza sin pulsarlo.
+Arriba a la derecha está **Buscar actualizaciones**; cuando hay una versión nueva, ese enlace lo dice. Nada se actualiza sin pulsarlo.
 
 ## Desinstalar
 

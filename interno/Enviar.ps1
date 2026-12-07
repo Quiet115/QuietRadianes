@@ -287,7 +287,7 @@ function Invoke-Boton($h, [string]$nombre, [scriptblock]$efecto, [int]$esperaMs 
     $script:intento++
     $img = Get-FotoCruda $script:principal
     if ($img) { $img.Save((Join-Path $salida "sin-efecto-$($script:intento)-$nombre-$forma.png")); $img.Dispose() }
-    if ($h -eq $script:formulario -and -not ((Find-Boton $h 'dian') -and (Find-Boton $h 'carpeta'))) {
+    if ($h -eq $script:formulario -and -not (Find-Boton $h 'carpeta')) {
       throw "Después de pulsar '$nombre' ($forma), EmpreSis cambió de pantalla o de pestaña. No hice más clics; quedó la foto en resultados."
     }
     $v = Esperar-Hasta { if ([Win]::Responde($script:principal)) { $true } } 60000
@@ -311,7 +311,63 @@ function Get-VentanaRara {
     $t -and $t -notlike '*Evento Electr*' -and $t -notlike '*Transmitiendo*' -and -not $script:conocidas[$t] -and [Win]::Clase($_) -notmatch '^(Static|Button|Edit|ComboBox|ScrollBar|ToolbarWindow32|SHELLDLL_DefView|SysListView32|SysHeader32)'
   } | Select-Object -First 1
 }
+# "¿Desea Generar una nueva Entrada por Compras?" La respuesta es SIEMPRE No (así lo hacen en la oficina).
+function Get-PreguntaEntrada {
+  foreach ($v in @([Win]::Superiores($script:idProceso)) + @([Win]::Hijas($script:principal))) {
+    if ($v -eq $script:principal -or [Win]::Titulo($v) -notmatch '(?i)atenci') { continue }
+    $texto = (@([Win]::Hijas($v)) | ForEach-Object { [Win]::Titulo($_) }) -join ' '
+    if ($texto -notmatch '(?i)nueva\s+entrada') {
+      # la ventana puede dibujar su propio texto: entonces se lee de la imagen
+      $f = Get-FotoCruda $v
+      if ($f) { $texto = Read-Texto $f; $f.Dispose() }
+    }
+    if ($texto -match '(?i)nueva\s+entrada') { return $v }
+  }
+}
+# Dónde está el botón "No" dentro de la imagen de la pregunta. El reconocimiento de texto a veces se salta
+# una palabra tan corta: entonces se toma el botón simétrico a "Si", siempre en la mitad derecha.
+function Find-BotonNo([System.Drawing.Bitmap]$foto) {
+  $arriba = [int]($foto.Height * 0.5); $mitad = [int]($foto.Width * 0.5)
+  foreach ($zona in @(@(0, 0), @($mitad, $arriba))) {
+    $trozo = $foto.Clone((New-Object System.Drawing.Rectangle($zona[0], $zona[1], ($foto.Width - $zona[0]), ($foto.Height - $zona[1]))), $foto.PixelFormat)
+    $p = Read-Texto $trozo -Palabras | Where-Object { $_.Texto -match '^N[o0]$' -and ($_.Y + $zona[1]) -gt $arriba -and ($_.X + $zona[0]) -gt $mitad } | Select-Object -Last 1
+    $trozo.Dispose()
+    if ($p) { return @(($p.X + $zona[0]), ($p.Y + $zona[1])) }
+  }
+  $trozo = $foto.Clone((New-Object System.Drawing.Rectangle(0, $arriba, $foto.Width, ($foto.Height - $arriba))), $foto.PixelFormat)
+  $si = Read-Texto $trozo -Palabras | Where-Object { $_.Texto -match '^S[iíl1]$' -and $_.X -lt $mitad } | Select-Object -First 1
+  $trozo.Dispose()
+  if ($si) { return @(($foto.Width - $si.X), ($si.Y + $arriba)) }
+}
+# Nunca se pulsa Enter ni la barra espaciadora, que podrían caer en "Sí".
+function Answer-PreguntaEntrada {
+  $v = Get-PreguntaEntrada
+  if (-not $v) { return $false }
+  Anotar 'EmpreSis pregunta si crear una nueva entrada por compras: respondo No'
+  $f = Get-FotoCruda $v
+  if ($f) { $f.Save((Join-Path $salida "pregunta-entrada-$(Get-Date -Format 'HHmmss').png")); $f.Dispose() }
+  $boton = [Win]::Hijas($v) | Where-Object { ([Win]::Titulo($_) -replace '[&\\<]', '') -eq 'No' } | Select-Object -First 1
+  if ($boton) { [void][Win]::PostMessage($boton, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+  foreach ($forma in 'fondo', 'raton') {
+    if (Esperar-Hasta { -not (Get-PreguntaEntrada) } 2000) { return $true }
+    # botón dibujado por la propia aplicación: se busca la palabra "No" en la fila de botones
+    $f = Get-Foto $v
+    $donde = Find-BotonNo $f
+    $f.Dispose()
+    if (-not $donde) { break }
+    $r = Get-Rect $v; $e = Get-Escala $v
+    $p = New-Object Win+POINT
+    $p.X = $r.Left + [int]($donde[0] * $e); $p.Y = $r.Top + [int]($donde[1] * $e)
+    [void][Win]::ScreenToClient($v, [ref]$p)
+    Anotar-Detalle "clic en 'No' ($forma) en $($p.X),$($p.Y)"
+    if ($forma -eq 'raton') { Send-ClicReal $v $p } else { Send-Clic $v $p }
+  }
+  if (-not (Esperar-Hasta { -not (Get-PreguntaEntrada) } 3000)) { throw 'No pude responder a "¿Desea Generar una nueva Entrada por Compras?": pulsa No tú.' }
+  return $true
+}
+
 function Stop-SiHayRara {
+  if (Answer-PreguntaEntrada) { Start-Sleep -Milliseconds 300 }
   $v = Get-VentanaRara
   if ($v) {
     $f = Get-FotoCruda $v
@@ -378,6 +434,7 @@ function Get-Fila($factura) {
   $foto = Get-Foto $script:formulario
   # solo la lista: la casilla con la ruta del archivo, más arriba, también contiene el CUFE
   $dian = [Win]::Buscar($foto, $plantillas['dian'], 14)
+  if (-not $dian) { $dian = [Win]::Buscar($foto, $plantillas['carpeta'], 14) }   # van en la misma línea
   $palabras = @(Read-Texto $foto -Palabras)
   $foto.Dispose()
   $cufe = $palabras | Where-Object { (ConvertTo-Comparable $_.Texto).StartsWith($buscado) -and (-not $dian -or $_.Y -gt $dian[1] + 20) } | Select-Object -Last 1
@@ -472,11 +529,12 @@ function Open-Archivo($factura) {
   # Esperar una señal clara: el aviso de EmpreSis, o la fila de esta factura apareciendo en la lista.
   # Si no sale ninguna, se sigue; el número de factura del cuadro DIAN es el freno final.
   $aviso = Esperar-Hasta {
+    if (Answer-PreguntaEntrada) { return }   # respondida: se sigue esperando la fila
     $v = Get-VentanaRara
     if ($v) { return $v }
     if (-not $estabaALaVista -and (Get-Fila $factura)) { return 'cargada' }
-  } 8000
-  if ($aviso -isnot [IntPtr]) { $aviso = Esperar-Hasta { Get-VentanaRara } 800 }
+  } 12000
+  if ($aviso -isnot [IntPtr]) { $aviso = Esperar-Hasta { if (Answer-PreguntaEntrada) { return }; Get-VentanaRara } 1500 }
   $yaEstaba = $false
   if ($aviso) { $yaEstaba = Close-AvisoYaCargada $aviso }
   Stop-SiHayRara
@@ -491,16 +549,46 @@ function Test-Transmitiendo {
   $f.Dispose()
   $t
 }
+# EmpreSis avisa con "¡Falló ... de esta Factura!" cuando la DIAN no recibió el evento. Ese aviso solo
+# tiene Aceptar: cerrarlo no envía nada. Devuelve lo que decía, o '' si la ventana es otra cosa.
+function Close-AvisoFallo($v) {
+  if ([Win]::Clase($v) -ne '#32770') { return '' }
+  $titulo = [Win]::Titulo($v)
+  if ($titulo -notmatch '(?i)fall.\b.*factura') { return '' }
+  $botones = @([Win]::Hijas($v) | Where-Object { [Win]::Clase($_) -eq 'Button' })
+  if ($botones.Count -ne 1) { return '' }
+  $texto = (([Win]::Hijas($v) | Where-Object { [Win]::Clase($_) -eq 'Static' } | ForEach-Object { [Win]::Titulo($_) }) -join ' ').Trim()
+  $f = Get-FotoCruda $v
+  if ($f) { $f.Save((Join-Path $salida "aviso-fallo-$(Get-Date -Format 'HHmmss').png")); $f.Dispose() }
+  [void][Win]::PostMessage($botones[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+  if (-not (Esperar-Hasta { -not (Get-VentanaRara) } 3000)) { [void][Win]::PostMessage($v, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+  if (-not (Esperar-Hasta { -not (Get-VentanaRara) } 3000)) { throw "No pude cerrar el aviso '$titulo': pulsa Aceptar tú." }
+  "$titulo $texto".Trim()
+}
+
+# Espera a que termine. Devuelve lo que dijo EmpreSis si el envío falló, o '' si no hubo aviso.
 function Wait-Transmision {
   [void](Esperar-Hasta { if (Test-Transmitiendo) { $true } } 1500)   # darle tiempo a empezar
   $fin = (Get-Date).AddMinutes(3)
-  while (Test-Transmitiendo) {
+  $fallo = ''
+  while ($true) {
+    if (Answer-PreguntaEntrada) { continue }
+    $v = Get-VentanaRara
+    if ($v) {
+      $dicho = Close-AvisoFallo $v
+      if (-not $dicho) { Stop-SiHayRara }
+      $fallo = $dicho
+      continue
+    }
+    if (-not (Test-Transmitiendo)) { break }
     if ((Get-Date) -gt $fin) { throw 'La transmisión tarda demasiado. Revisa EmpreSis.' }
-    Stop-SiHayRara
     Start-Sleep -Milliseconds 300
   }
   Wait-Listo $script:principal
+  $v = Get-VentanaRara
+  if ($v) { $dicho = Close-AvisoFallo $v; if ($dicho) { $fallo = $dicho } }
   Stop-SiHayRara
+  $fallo
 }
 
 . (Join-Path $PSScriptRoot 'Comun.ps1')
@@ -556,9 +644,8 @@ try {
   $script:conocidas = @{}
   [Win]::Hijas($principal) | ForEach-Object { $t = [Win]::Titulo($_); if ($t) { $script:conocidas[$t] = $true } }
   if ((Get-Cuadro) -or (Get-VentanaArchivo)) { throw 'Cierra primero el cuadro o la ventana de archivos que está abierta.' }
-  foreach ($b in 'carpeta', 'dian') {
-    if (-not (Find-Boton $formulario $b)) { throw "No veo el botón '$b'. Ponte en la pestaña 'Eventos Electrónicos RADIAN' y quita cualquier ventana de encima de EmpreSis." }
-  }
+  # El botón DIAN no se exige aquí: en algunos equipos no se dibuja hasta marcar una factura.
+  if (-not (Find-Boton $formulario 'carpeta')) { throw "No veo el botón 'carpeta'. Ponte en la pestaña 'Eventos Electrónicos RADIAN' y quita cualquier ventana de encima de EmpreSis." }
 
   # La carpeta de los radianes: se elige la primera vez y queda guardada en este equipo
   if (-not $XmlGenerados -and $app.Path) { $XmlGenerados = Join-Path (Split-Path $app.Path) 'FE\XmlGenerados' }
@@ -636,19 +723,29 @@ try {
   $script:intento = 0
   $img = Get-FotoCruda $script:principal
   if ($img) { $img.Save((Join-Path $salida 'inicio.png')); $img.Dispose() }
-  $n = 0
-  $informe = New-Object System.Collections.ArrayList
+  $porArchivo = [ordered]@{}   # una línea de informe por factura, aunque se reintente
   $cortado = $null
-  foreach ($f in $elegidas) {
-    $n++
-    if ($cortado) { [void]$informe.Add([pscustomobject]@{ Factura = $f.Factura; Proveedor = $f.Proveedor; Resultado = 'SIN PROCESAR' }); continue }
+  $fallidasSeguidas = 0
+  $cola = New-Object System.Collections.ArrayList
+  foreach ($f in $elegidas) { [void]$cola.Add($f) }
+  $reintentadas = @{}
+  for ($n = 1; $n -le $cola.Count; $n++) {
+    $f = $cola[$n - 1]
+    $reintento = $n -gt $elegidas.Count
+    if ($cortado) {
+      if (-not $porArchivo.Contains($f.Archivo)) { $porArchivo[$f.Archivo] = [pscustomobject]@{ Factura = $f.Factura; Proveedor = $f.Proveedor; Resultado = 'SIN PROCESAR' } }
+      continue
+    }
     Write-Host ''
-    Anotar "[$n/$($elegidas.Count)] $($f.Factura) - $($f.Proveedor)" 'White'
+    Anotar "[$n/$($cola.Count)] $($f.Factura) - $($f.Proveedor)$(if ($reintento) { ' (segundo intento)' })" 'White'
+    if ($reintento) { Start-Sleep -Seconds 15 }   # darle un respiro a la DIAN
     $enviados = @()
     $yaCargada = $false
     $saltar = $false
     $resultado = ''
-    $origen = $f.Ruta
+    if (-not $f.PSObject.Properties['Origen']) { $f | Add-Member -NotePropertyName Origen -NotePropertyValue $f.Ruta }
+    $origen = $f.Origen
+    $estado = ''
     try {
       if ($XmlGenerados -and (Split-Path $origen) -ne $XmlGenerados) {
         $copia = Join-Path $XmlGenerados $f.Archivo
@@ -660,13 +757,20 @@ try {
         Anotar 'ya estaba cargada en EmpreSis: la busco en la lista y reviso sus eventos'
         if (-not (Select-Fila $f)) { Anotar 'no la encuentro en la lista; compruebo la fila marcada' }
       }
-      $estado = ''
+      # En algunos equipos el botón DIAN se ve como una raya hasta marcar una fila de la lista.
+      if (-not (Find-Boton $script:formulario 'dian')) {
+        Anotar-Detalle 'no se ve el botón DIAN: marco la fila de la factura'
+        [void](Select-Fila $f)
+        if (-not (Find-Boton $script:formulario 'dian')) { $saltar = $true; throw 'no aparece el botón DIAN; haz clic en la fila de la factura y repite' }
+      }
       while (-not $estado) {
         $c = Open-Cuadro
         # Si aún muestra el evento recién enviado, puede que la pantalla vaya atrasada: mirar otra vez.
         for ($i = 0; $i -lt 3 -and $enviados -and $c.Codigo -eq $enviados[-1]; $i++) {
           Close-Cuadro $c.Ventana
           Start-Sleep -Seconds 3
+          $tarde = Get-VentanaRara
+          if ($tarde) { [void](Close-AvisoFallo $tarde) }
           $c = Open-Cuadro
         }
         if ((ConvertTo-Comparable $c.Documento) -ne (ConvertTo-Comparable $f.Factura)) {
@@ -684,7 +788,14 @@ try {
           $c.Foto.Save((Join-Path $salida "$($f.Factura)-no-esperado.png"))
           Close-Cuadro $c.Ventana
           $saltar = $enviados.Count -eq 0
-          if ($enviados -and $c.Codigo -eq $enviados[-1]) { throw "la DIAN no registró el $($c.Codigo)" }
+          if ($enviados -and $c.Codigo -eq $enviados[-1]) {
+            $enviados = @($enviados | Select-Object -SkipLast 1)
+            Anotar "fallo de la DIAN en el $($c.Codigo): quedó sin registrar" 'Yellow'
+            $estado = 'rechazada'
+            $antes = if ($enviados) { " (antes se enviaron $($enviados -join ', '))" } else { '' }
+            $resultado = "FALLÓ EL ENVÍO del $($c.Codigo): la DIAN no lo registró$antes. Repite más tarde"
+            break
+          }
           throw "no entiendo el evento que muestra ($($c.Leido))"
         }
         $c.Foto.Save((Join-Path $salida "$($f.Factura)-$($c.Codigo).png"))
@@ -704,7 +815,16 @@ try {
         if (-not (Invoke-Boton $c.Ventana 'aceptar' { -not (Get-Cuadro) } 8000)) { throw "el botón Aceptar no respondió en el $($c.Codigo)" }
         $enviados += $c.Codigo
         Anotar "aceptado $($c.Codigo), transmitiendo..."
-        Wait-Transmision
+        $rechazo = Wait-Transmision
+        if ($rechazo) {
+          # No se reintenta en esta tanda: la factura se queda en la carpeta para repetirla después.
+          $enviados = @($enviados | Select-Object -SkipLast 1)
+          Anotar "fallo de la DIAN en el $($c.Codigo): $rechazo" 'Yellow'
+          $estado = 'rechazada'
+          $antes = if ($enviados) { " (antes se enviaron $($enviados -join ', '))" } else { '' }
+          $resultado = "FALLÓ EL ENVÍO del $($c.Codigo): $rechazo$antes. Repite más tarde"
+          break
+        }
         if ($enviados[-1] -eq '033') {
           $v = Open-Cuadro
           $ok = $v.Vacio
@@ -720,6 +840,7 @@ try {
         $resultado = if ($enviados.Count -eq 0) { "YA ESTABA SUBIDA: no le falta ningún evento$enLista" }
         elseif ($enviados.Count -lt 3) { "ESTABA INCOMPLETA: se enviaron $($enviados -join ', ')$enLista" }
         else { "ENVIADA: 030, 032, 033$enLista" }
+        if ($reintento) { $resultado = "ENVIADA al segundo intento$enLista" }
         if ($fila -and $fila.Eventos -and $fila.Eventos -ne '3') { $estado = 'revisar' }
       }
       Add-Historial $f ($enviados -join ' ') $estado
@@ -729,7 +850,7 @@ try {
         New-Item -ItemType Directory $dia -Force | Out-Null
         Move-Item $origen (Join-Path $dia $f.Archivo) -Force
       }
-      Anotar "$($f.Factura): $resultado" $(if ($estado -eq 'revisar') { 'Yellow' } else { 'Green' })
+      Anotar "$($f.Factura): $resultado" $(if ($estado -in 'revisar', 'rechazada') { 'Yellow' } else { 'Green' })
     } catch {
       $motivo = $_.Exception.Message
       Add-Historial $f ($enviados -join ' ') "detenida: $motivo"
@@ -742,12 +863,22 @@ try {
         $cortado = $motivo
       }
     }
-    [void]$informe.Add([pscustomobject]@{ Factura = $f.Factura; Proveedor = $f.Proveedor; Resultado = $resultado })
+    $porArchivo[$f.Archivo] = [pscustomobject]@{ Factura = $f.Factura; Proveedor = $f.Proveedor; Resultado = $resultado }
+    # Las que fallan se reintentan una vez, al final: casi siempre pasan a la segunda.
+    if ($estado -eq 'rechazada' -and -not $reintentadas[$f.Archivo]) {
+      $reintentadas[$f.Archivo] = $true
+      [void]$cola.Add($f)
+      Anotar "$($f.Factura): la reintento al final"
+    }
+    # Si falla una tras otra, es la DIAN o el certificado: no tiene sentido seguir.
+    $fallidasSeguidas = if ($estado -eq 'rechazada') { $fallidasSeguidas + 1 } else { 0 }
+    if ($fallidasSeguidas -ge 3 -and -not $cortado) { $cortado = 'Fallaron 3 facturas seguidas: puede ser la DIAN o el certificado. Prueba más tarde' }
   }
 
   # Informe de la tanda
   Write-Host ''
   Anotar '---------- Informe ----------' 'White'
+  $informe = @($porArchivo.Values)
   foreach ($i in $informe) {
     $color = if ($i.Resultado -match '^(ENVIADA|YA ESTABA|ESTABA INCOMPLETA)' -and $i.Resultado -notmatch 'OJO') { 'Green' } elseif ($i.Resultado -match '^AQU') { 'Red' } else { 'Yellow' }
     Anotar ("{0,-14} {1,-28} {2}" -f $i.Factura, "$($i.Proveedor)".Substring(0, [Math]::Min(28, "$($i.Proveedor)".Length)), $i.Resultado) $color

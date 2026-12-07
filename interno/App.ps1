@@ -50,7 +50,7 @@ function Format-Cuantas([int]$n) { if ($n -eq 1) { '1 factura' } else { "$n fact
 # El informe del motor grita en mayúsculas; en pantalla se dice normal.
 function Format-Resultado([string]$r) {
   $r -replace '^ENVIADA: 030, 032, 033', 'Enviada (030, 032, 033)' -replace '^YA ESTABA SUBIDA: no le falta ningún evento', 'Ya estaba completa' `
-     -replace '^ESTABA INCOMPLETA: se enviaron (.+?)(;|$)', 'Estaba incompleta: se enviaron $1$2' -replace '^NO REVISADA:', 'No revisada:' `
+     -replace '^ESTABA INCOMPLETA: se enviaron (.+?)(;|$)', 'Estaba incompleta: se enviaron $1$2' -replace '^NO REVISADA:', 'No revisada:' -replace '^FALLÓ EL ENVÍO', 'Falló el envío' -replace '^ENVIADA al segundo intento', 'Enviada al segundo intento' `
      -replace '^AQUÍ SE DETUVO:', 'Aquí se detuvo:' -replace '^SIN PROCESAR$', 'Sin procesar' -replace '; la lista muestra 3$', '' -replace '; OJO:', '. Ojo:'
 }
 
@@ -182,7 +182,7 @@ $filaResumen.ColumnCount = 2
 $resumen = New-Etiqueta ''
 $resumen.Font = $letraGrande
 $enlaceNueva = New-Object System.Windows.Forms.LinkLabel
-$enlaceNueva.AutoSize = $true; $enlaceNueva.Anchor = 'Right'; $enlaceNueva.Visible = $false
+$enlaceNueva.AutoSize = $true; $enlaceNueva.Anchor = 'Right'; $enlaceNueva.Text = 'Buscar actualizaciones'
 $filaResumen.Controls.Add($resumen, 0, 0)
 $filaResumen.Controls.Add($enlaceNueva, 1, 0)
 $tabla.Controls.Add($filaResumen, 0, 1)
@@ -380,6 +380,7 @@ function Update-Avance {
       }
     }
     elseif ($linea -match '^aceptado (\d+)') { $avPaso.Text = "Enviando el $($Matches[1]) a la DIAN..." }
+    elseif ($linea -match '^fallo de la DIAN') { $avPaso.Text = 'La DIAN no recibió ese evento. Sigo con la siguiente.' }
     elseif ($linea -match '^ya estaba cargada') { $avPaso.Text = 'Ya estaba cargada: reviso sus eventos...' }
     elseif ($linea -match '^No veo la pantalla') { $avPaso.Text = 'No veo la pantalla. No minimices la conexión remota.' }
     elseif ($linea -match '^PARADO: (.+?)( \(línea \d+\))?$') { $script:parado = $Matches[1] }
@@ -495,7 +496,28 @@ $botonEnviar.add_Click({
 
 # ---------- Versión nueva en GitHub (solo avisa; se instala cuando se pide) ----------
 $script:consulta = $null
+# Pone en el enlace la versión nueva, si la hay.
+function Set-VersionNueva([string]$json) {
+  $tag = ($json | ConvertFrom-Json).tag_name
+  if ($tag -match '^v?\d+(\.\d+){1,3}$' -and [version]($tag -replace '^v', '') -gt [version]$version) {
+    $script:etiqueta = $tag
+    $enlaceNueva.Text = "Hay una versión nueva ($($tag -replace '^v', '')): actualizar"
+  }
+}
+function New-Consulta {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $web = New-Object Net.WebClient
+  $web.Headers.Add('User-Agent', 'QuietRadianes')
+  $web
+}
 $enlaceNueva.add_LinkClicked({
+  if (-not $script:etiqueta) {
+    $form.UseWaitCursor = $true
+    try { Set-VersionNueva ((New-Consulta).DownloadString("https://api.github.com/repos/$Repo/releases/latest")) }
+    catch { Show-Mensaje 'No pude consultar si hay una versión nueva. Revisa que este equipo tenga internet e inténtalo más tarde.' 'Warning'; return }
+    finally { $form.UseWaitCursor = $false }
+    if (-not $script:etiqueta) { Show-Mensaje "Ya tienes la última versión ($version)."; return }
+  }
   if (-not (Confirm-Accion $titulo "¿Actualizar a la versión $($script:etiqueta -replace '^v', '')?" "Se descarga de github.com/$Repo y reemplaza el programa. El registro de lo enviado se conserva." '&Actualizar ahora' 'Ahora &no')) { return }
   $form.UseWaitCursor = $true
   try {
@@ -519,12 +541,7 @@ $reloj.add_Tick({
     if ((Get-Firma) -ne $script:firma) { Update-Lista }
     if ($script:consulta -and $script:consulta.IsCompleted) {
       if ($script:consulta.Status -eq 'RanToCompletion') {
-        $tag = ($script:consulta.Result | ConvertFrom-Json).tag_name
-        if ($tag -match '^v?\d+(\.\d+){1,3}$' -and [version]($tag -replace '^v', '') -gt [version]$version) {
-          $script:etiqueta = $tag
-          $enlaceNueva.Text = "Hay una versión nueva ($($tag -replace '^v', '')): actualizar"
-          $enlaceNueva.Visible = $true
-        }
+        Set-VersionNueva $script:consulta.Result
       }
       $script:consulta = $null
     }
@@ -541,10 +558,7 @@ $form.add_Shown({
     Update-EstadoApp
     if ($guardada) { Set-Carpeta $guardada } else { Update-Lista }
     if (-not $SinBuscarActualizacion) {
-      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-      $web = New-Object Net.WebClient
-      $web.Headers.Add('User-Agent', 'QuietRadianes')
-      $script:consulta = $web.DownloadStringTaskAsync("https://api.github.com/repos/$Repo/releases/latest")
+      $script:consulta = (New-Consulta).DownloadStringTaskAsync("https://api.github.com/repos/$Repo/releases/latest")
     }
   } catch { Show-Mensaje "No pude leer la carpeta: $($_.Exception.Message)" 'Warning' }
   $reloj.Start()
