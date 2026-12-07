@@ -38,8 +38,65 @@ function New-Tam([int]$ancho, [int]$alto) { New-Object System.Drawing.Size((px $
 function New-Margen([int]$i, [int]$a, [int]$d, [int]$b) { New-Object System.Windows.Forms.Padding((px $i), (px $a), (px $d), (px $b)) }
 $letra = New-Object System.Drawing.Font('Segoe UI', 9.5)
 $letraGrande = New-Object System.Drawing.Font('Segoe UI Semibold', 11)
+$letraTitular = New-Object System.Drawing.Font('Segoe UI Semibold', 13.5)
 $icono = New-Object System.Drawing.Icon((Join-Path $PSScriptRoot 'icono.ico'))
 $verde = [System.Drawing.Color]::FromArgb(0, 110, 70)
+
+$pesos = [Globalization.CultureInfo]::GetCultureInfo('es-CO')
+function Get-Valor([string]$t) { $n = [decimal]0; [void][decimal]::TryParse($t, 'Float', [Globalization.CultureInfo]::InvariantCulture, [ref]$n); $n }
+function Format-Pesos([decimal]$n) { '$ ' + $n.ToString($(if ($n % 1) { 'N2' } else { 'N0' }), $pesos) }
+function Format-Fecha([string]$t) { if ($t -match '^(\d{4})-(\d\d)-(\d\d)') { "$($Matches[3])/$($Matches[2])/$($Matches[1])" } else { $t } }
+function Format-Cuantas([int]$n) { if ($n -eq 1) { '1 factura' } else { "$n facturas" } }
+# El informe del motor grita en mayúsculas; en pantalla se dice normal.
+function Format-Resultado([string]$r) {
+  $r -replace '^ENVIADA: 030, 032, 033', 'Enviada (030, 032, 033)' -replace '^YA ESTABA SUBIDA: no le falta ningún evento', 'Ya estaba completa' `
+     -replace '^ESTABA INCOMPLETA: se enviaron (.+?)(;|$)', 'Estaba incompleta: se enviaron $1$2' -replace '^NO REVISADA:', 'No revisada:' `
+     -replace '^AQUÍ SE DETUVO:', 'Aquí se detuvo:' -replace '^SIN PROCESAR$', 'Sin procesar' -replace '; la lista muestra 3$', '' -replace '; OJO:', '. Ojo:'
+}
+
+# El botón principal es el único relleno. En alto contraste se respetan los colores del sistema.
+function Set-Principal($boton) {
+  if ([System.Windows.Forms.SystemInformation]::HighContrast) { return }
+  $boton.FlatStyle = 'Flat'
+  $boton.FlatAppearance.BorderSize = 2
+  $pintar = {
+    param($b)
+    $b.BackColor = if ($b.Enabled) { [System.Drawing.Color]::FromArgb(0, 110, 70) } else { [System.Drawing.Color]::FromArgb(225, 225, 225) }
+    $b.ForeColor = if ($b.Enabled) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(110, 110, 110) }
+    $b.FlatAppearance.BorderColor = if ($b.Focused) { [System.Drawing.Color]::Black } else { $b.BackColor }
+  }
+  $boton.add_EnabledChanged({ & $pintar $this }.GetNewClosure())
+  $boton.add_GotFocus({ & $pintar $this }.GetNewClosure())
+  $boton.add_LostFocus({ & $pintar $this }.GetNewClosure())
+  & $pintar $boton
+}
+
+# Pregunta con botones que dicen lo que hacen. El predeterminado es siempre el que NO hace nada.
+function Confirm-Accion([string]$ventana, [string]$pregunta, [string]$detalle, [string]$si, [string]$no) {
+  $d = New-Object System.Windows.Forms.Form
+  $d.Text = $ventana; $d.Icon = $icono; $d.Font = $letra
+  $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false
+  $d.StartPosition = 'CenterParent'; $d.AutoSize = $true; $d.AutoSizeMode = 'GrowAndShrink'
+  $pila = New-Object System.Windows.Forms.FlowLayoutPanel
+  $pila.FlowDirection = 'TopDown'; $pila.WrapContents = $false; $pila.AutoSize = $true; $pila.AutoSizeMode = 'GrowAndShrink'
+  $pila.Padding = New-Margen 18 14 18 14
+  $titular = New-Object System.Windows.Forms.Label
+  $titular.Text = $pregunta; $titular.Font = $letraTitular; $titular.AutoSize = $true; $titular.MaximumSize = New-Tam 460 0; $titular.Margin = New-Margen 0 0 0 10
+  $cuerpo = New-Object System.Windows.Forms.Label
+  $cuerpo.Text = $detalle; $cuerpo.AutoSize = $true; $cuerpo.MaximumSize = New-Tam 460 0; $cuerpo.Margin = New-Margen 0 0 0 16
+  $fila = New-Object System.Windows.Forms.FlowLayoutPanel
+  $fila.AutoSize = $true; $fila.AutoSizeMode = 'GrowAndShrink'; $fila.Anchor = 'Right'; $fila.WrapContents = $false
+  $botonSi = New-Boton $si; $botonSi.DialogResult = 'Yes'
+  $botonNo = New-Boton $no; $botonNo.DialogResult = 'No'
+  $fila.Controls.Add($botonSi); $fila.Controls.Add($botonNo)
+  foreach ($c in $titular, $cuerpo, $fila) { $pila.Controls.Add($c) }
+  $d.Controls.Add($pila)
+  $d.AcceptButton = $botonNo; $d.CancelButton = $botonNo
+  $d.add_Shown({ $botonNo.Focus() }.GetNewClosure())
+  $respuesta = $d.ShowDialog($form)
+  $d.Dispose()
+  $respuesta -eq 'Yes'
+}
 
 # ---------- EmpreSis y carpeta ----------
 function Get-AppEmpreSis {
@@ -100,15 +157,21 @@ function New-Boton([string]$texto) {
 # Fila 1: carpeta
 $filaCarpeta = New-Fila
 $filaCarpeta.ColumnCount = 3
+$filaCarpeta.ColumnCount = 4
 [void]$filaCarpeta.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
 [void]$filaCarpeta.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
 [void]$filaCarpeta.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
-$cajaCarpeta = New-Object System.Windows.Forms.TextBox
-$cajaCarpeta.ReadOnly = $true; $cajaCarpeta.Anchor = 'Left, Right'; $cajaCarpeta.AccessibleName = 'Carpeta de los radianes'
-$botonCambiar = New-Boton '&Cambiar carpeta...'
+[void]$filaCarpeta.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+$cajaCarpeta = New-Object System.Windows.Forms.Label
+$cajaCarpeta.AutoSize = $false; $cajaCarpeta.AutoEllipsis = $true; $cajaCarpeta.Anchor = 'Left, Right'; $cajaCarpeta.Height = px 22
+$cajaCarpeta.TextAlign = 'MiddleLeft'; $cajaCarpeta.UseMnemonic = $false
+$globo = New-Object System.Windows.Forms.ToolTip
+$botonAbrir = New-Boton 'A&brir carpeta'
+$botonCambiar = New-Boton '&Cambiar...'
 $filaCarpeta.Controls.Add((New-Etiqueta 'Carpeta de los radianes:'), 0, 0)
 $filaCarpeta.Controls.Add($cajaCarpeta, 1, 0)
-$filaCarpeta.Controls.Add($botonCambiar, 2, 0)
+$filaCarpeta.Controls.Add($botonAbrir, 2, 0)
+$filaCarpeta.Controls.Add($botonCambiar, 3, 0)
 $tabla.Controls.Add($filaCarpeta, 0, 0)
 
 # Fila 2: resumen y aviso de versión nueva
@@ -131,7 +194,14 @@ $lista.HideSelection = $false; $lista.AccessibleName = 'Facturas'
 foreach ($col in @(@('Factura', 105, 'Left'), @('Proveedor', 300, 'Left'), @('Fecha', 90, 'Left'), @('Total', 100, 'Right'), @('Estado', 300, 'Left'))) {
   [void]$lista.Columns.Add($col[0], (px $col[1]), $col[2])
 }
-$tabla.Controls.Add($lista, 0, 2)
+$marco = New-Object System.Windows.Forms.Panel
+$marco.Dock = 'Fill'; $marco.Margin = New-Margen 3 6 3 6
+$vacio = New-Object System.Windows.Forms.Label
+$vacio.Dock = 'Fill'; $vacio.TextAlign = 'MiddleCenter'; $vacio.BackColor = [System.Drawing.SystemColors]::Window
+$vacio.Font = $letraGrande; $vacio.Visible = $false
+$marco.Controls.Add($vacio)
+$marco.Controls.Add($lista)
+$tabla.Controls.Add($marco, 0, 2)
 
 # Fila 4: avisos
 $aviso = New-Etiqueta ''
@@ -144,10 +214,11 @@ $filaBotones.ColumnCount = 4
 [void]$filaBotones.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
 foreach ($i in 1..3) { [void]$filaBotones.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize'))) }
 $estadoApp = New-Etiqueta ''
-$botonLista = New-Boton '&Actualizar lista (F5)'
+$botonLista = New-Boton '&Recargar lista (F5)'
 $botonResultados = New-Boton '&Ver resultados'
 $botonEnviar = New-Boton '&Enviar a la DIAN'
 $botonEnviar.Font = $letraGrande
+Set-Principal $botonEnviar
 $filaBotones.Controls.Add($estadoApp, 0, 0)
 $filaBotones.Controls.Add($botonLista, 1, 0)
 $filaBotones.Controls.Add($botonResultados, 2, 0)
@@ -172,10 +243,14 @@ function Get-Firma {
   (Get-ZipsRadian $script:carpeta | ForEach-Object { "$($_.Name)|$($_.Length)|$($_.LastWriteTime.Ticks)" }) -join ';'
 }
 
+function Get-Suma($facturas) { $t = [decimal]0; foreach ($f in $facturas) { $t += Get-Valor $f.Total }; $t }
+
 function Update-Lista {
   $script:firma = Get-Firma
   $script:facturas = @()
   $cajaCarpeta.Text = "$($script:carpeta)"
+  $globo.SetToolTip($cajaCarpeta, "$($script:carpeta)")
+  $botonAbrir.Enabled = [bool]($script:carpeta -and (Test-Path $script:carpeta))
   $viejas = 0; $malas = 0
   $lista.BeginUpdate()
   $lista.Items.Clear()
@@ -188,7 +263,7 @@ function Update-Lista {
       $vieja = $zip.LastWriteTime.Date -lt (Get-Date).Date
       if ($vieja) { $viejas++ }
       $item = New-Object System.Windows.Forms.ListViewItem("$($f.Factura)")
-      foreach ($v in $f.Proveedor, $f.Fecha, $f.Total, $(if ($vieja) { "Por enviar (descargada el $($zip.LastWriteTime.ToString('dd/MM')))" } else { 'Por enviar' })) { [void]$item.SubItems.Add("$v") }
+      foreach ($v in $f.Proveedor, (Format-Fecha $f.Fecha), (Format-Pesos (Get-Valor $f.Total)), $(if ($vieja) { "Por enviar (descargada el $($zip.LastWriteTime.ToString('dd/MM')))" } else { 'Por enviar' })) { [void]$item.SubItems.Add("$v") }
       if ($vieja) { $item.BackColor = [System.Drawing.Color]::FromArgb(255, 243, 205) }
       [void]$lista.Items.Add($item)
     }
@@ -196,9 +271,13 @@ function Update-Lista {
   $lista.EndUpdate()
   Resize-Columnas
   $n = $script:facturas.Count
-  $resumen.Text = if (-not $script:carpeta) { 'Elige la carpeta donde ponen los radianes' }
-    elseif ($n -eq 0) { 'No hay facturas por subir en esta carpeta' }
-    elseif ($n -eq 1) { '1 factura por subir' } else { "$n facturas por subir" }
+  $resumen.Text = if (-not $script:carpeta) { 'Falta elegir la carpeta' }
+    elseif ($n -eq 0) { 'No hay facturas por subir' }
+    else { "$(Format-Cuantas $n) por subir  ·  $(Format-Pesos (Get-Suma $script:facturas))" }
+  $vacio.Text = if (-not $script:carpeta) { "Pulsa Cambiar y elige la carpeta donde ponen los radianes." }
+    else { "Descarga los radianes de la DIAN y déjalos en esta carpeta.`nAparecerán aquí solos." }
+  $vacio.Visible = $n -eq 0
+  if ($n -eq 0) { $vacio.BringToFront() }
   $avisos = @()
   if ($viejas) { $avisos += "Ojo: en amarillo, $(if ($viejas -eq 1) { '1 factura que está' } else { "$viejas facturas que están" }) en la carpeta desde antes de hoy. Todo lo de la lista se envía." }
   if ($malas) { $avisos += "$malas ZIP no se pudieron leer y no se envían." }
@@ -232,6 +311,7 @@ $botonCambiar.add_Click({
   $menu.Show($botonCambiar, 0, $botonCambiar.Height)
 })
 $botonLista.add_Click({ $script:firma = $null; Update-Lista })
+$botonAbrir.add_Click({ if ($script:carpeta) { Start-Process explorer.exe "`"$($script:carpeta)`"" } })
 $botonResultados.add_Click({ Start-Process explorer.exe "`"$salida`"" })
 $form.add_KeyDown({ param($quien, $e) if ($e.KeyCode -eq 'F5') { $script:firma = $null; Update-Lista; $e.Handled = $true } })
 
@@ -293,6 +373,11 @@ function Update-Avance {
       $avFactura.Text = $Matches[3]
       $avPaso.Text = 'Cargando en EmpreSis...'
       $barra.Maximum = $total; $barra.Value = $script:van - 1
+      if ($script:van -gt 1) {
+        # Con el ritmo real de las que ya pasaron
+        $quedan = ((Get-Date) - $script:inicio).TotalSeconds / ($script:van - 1) * ($total - $script:van + 1)
+        $avCuenta.Text += $(if ($quedan -lt 60) { '  ·  menos de 1 min' } else { "  ·  unos $([int][Math]::Ceiling($quedan / 60)) min" })
+      }
     }
     elseif ($linea -match '^aceptado (\d+)') { $avPaso.Text = "Enviando el $($Matches[1]) a la DIAN..." }
     elseif ($linea -match '^ya estaba cargada') { $avPaso.Text = 'Ya estaba cargada: reviso sus eventos...' }
@@ -310,14 +395,14 @@ function Start-Envio {
   if (-not $aprobadas.Count) { return }
   $app = Get-AppEmpreSis
   if (-not $app) { Show-Mensaje "Abre EmpreSis en 'Entrada y Edición de Mercancía', pestaña 'Eventos Electrónicos RADIAN', y vuelve a pulsar Enviar." 'Warning'; return }
-  $cuantas = if ($aprobadas.Count -eq 1) { 'de 1 factura' } else { "de $($aprobadas.Count) facturas" }
   $viejas = @($aprobadas | Where-Object { (Get-Item $_.Ruta).LastWriteTime.Date -lt (Get-Date).Date }).Count
-  $texto = "Se enviarán a la DIAN los eventos 030, 032 y 033 $cuantas.`n`n" +
-    "Eso declara que la mercancía se recibió y que las facturas se aceptan.`nNO se puede deshacer."
+  $texto = "Total: $(Format-Pesos (Get-Suma $aprobadas))`n`n" +
+    "Se envían los eventos 030, 032 y 033. Eso declara que la mercancía se recibió y que las facturas se aceptan.`n" +
+    "No se puede deshacer."
   if ($viejas) { $texto += "`n`nOjo: $(if ($viejas -eq 1) { '1 de ellas está' } else { "$viejas de ellas están" }) en la carpeta desde antes de hoy." }
-  $texto += "`n`nMientras trabaja, no uses EmpreSis ni minimices la conexión remota.`n`n¿Enviar?"
-  # El botón por defecto es No: un Enter de más no envía nada.
-  if ([System.Windows.Forms.MessageBox]::Show($form, $texto, 'Confirmar el envío a la DIAN', 'YesNo', 'Warning', 'Button2') -ne 'Yes') { return }
+  $texto += "`n`nMientras trabaja, no uses EmpreSis ni minimices la conexión remota."
+  # El predeterminado es "No enviar": un Enter de más no envía nada.
+  if (-not (Confirm-Accion 'Confirmar el envío a la DIAN' "¿Enviar $(Format-Cuantas $aprobadas.Count) a la DIAN?" $texto "&Sí, enviar $($aprobadas.Count)" '&No enviar')) { return }
 
   $soloEstos = Join-Path $salida 'aprobadas.txt'
   Set-Content $soloEstos ($aprobadas | ForEach-Object Archivo) -Encoding UTF8
@@ -362,8 +447,9 @@ function Complete-Envio {
     foreach ($fila in $filas) {
       $de = $script:aprobadas | Where-Object { $_.Factura -eq $fila.Factura -and $_.Proveedor -eq $fila.Proveedor } | Select-Object -First 1
       $item = New-Object System.Windows.Forms.ListViewItem("$($fila.Factura)")
-      foreach ($v in $fila.Proveedor, $de.Fecha, $de.Total, $fila.Resultado) { [void]$item.SubItems.Add("$v") }
-      $item.ToolTipText = $fila.Resultado
+      $dicho = Format-Resultado $fila.Resultado
+      foreach ($v in $fila.Proveedor, (Format-Fecha $de.Fecha), (Format-Pesos (Get-Valor $de.Total)), $dicho) { [void]$item.SubItems.Add("$v") }
+      $item.ToolTipText = $dicho
       if ($fila.Resultado -match '^(ENVIADA|YA ESTABA|ESTABA INCOMPLETA)' -and $fila.Resultado -notmatch 'OJO') {
         $item.BackColor = [System.Drawing.Color]::FromArgb(222, 244, 228); $bien++
       } else {
@@ -374,7 +460,8 @@ function Complete-Envio {
     }
     $lista.EndUpdate()
     Resize-Columnas
-    $resumen.Text = "Resultado: $bien completas" + $(if ($mal) { ", $mal por revisar" } else { '' })
+    $resumen.Text = "Resultado: $bien $(if ($bien -eq 1) { 'completa' } else { 'completas' })" + $(if ($mal) { ", $mal por revisar" } else { '' })
+    $vacio.Visible = $false
   } else {
     $script:firma = $null
     Update-Lista
@@ -384,7 +471,7 @@ function Complete-Envio {
   $script:facturas = @()
   $botonEnviar.Enabled = $false
   $botonEnviar.Text = '&Enviar a la DIAN'
-  $aviso.Text = if ($filas.Count) { 'Pulsa "Actualizar lista" para ver lo que queda por subir.' } else { '' }
+  $aviso.Text = if ($filas.Count) { 'Pulsa "Recargar lista" para ver lo que queda por subir.' } else { '' }
 
   if ($script:parado) { Show-Mensaje "Se detuvo:`n`n$($script:parado)" 'Warning' }
   elseif (-not $script:terminado) { Show-Mensaje 'El envío se cortó sin terminar. Revisa en EmpreSis qué quedó enviado antes de repetir.' 'Error' }
@@ -409,7 +496,7 @@ $botonEnviar.add_Click({
 # ---------- Versión nueva en GitHub (solo avisa; se instala cuando se pide) ----------
 $script:consulta = $null
 $enlaceNueva.add_LinkClicked({
-  if ([System.Windows.Forms.MessageBox]::Show($form, "Se descargará la versión $($script:etiqueta) de github.com/$Repo y se reemplazará el programa. ¿Actualizar ahora?", $titulo, 'YesNo', 'Question') -ne 'Yes') { return }
+  if (-not (Confirm-Accion $titulo "¿Actualizar a la versión $($script:etiqueta -replace '^v', '')?" "Se descarga de github.com/$Repo y reemplaza el programa. El registro de lo enviado se conserva." '&Actualizar ahora' 'Ahora &no')) { return }
   $form.UseWaitCursor = $true
   try {
     & (Join-Path $PSScriptRoot 'Actualizar.ps1') -Etiqueta $script:etiqueta -Raiz $raiz -Repo $Repo
