@@ -380,6 +380,17 @@ function Stop-SiHayRara {
 
 function ConvertTo-Comparable([string]$t) { $t.ToUpperInvariant() -replace '[^A-Z0-9]', '' -replace 'O', '0' -replace '[IL]', '1' -replace 'S', '5' -replace 'B', '8' -replace 'Z', '2' }
 
+# ¿El cuadro muestra la factura que toca? El reconocimiento de texto a veces se come una letra repetida del
+# prefijo ("FETT 37363" lo lee "FET 37363"). Por eso las letras repetidas se igualan, pero los NÚMEROS tienen
+# que coincidir exactamente: sigue siendo imposible confundir dos facturas de números distintos.
+function Test-MismoDocumento([string]$leido, [string]$esperado) {
+  $a = ConvertTo-Comparable $leido
+  $b = ConvertTo-Comparable $esperado
+  if (-not $a -or -not $b) { return $false }
+  if ($a -ceq $b) { return $true }
+  ($a -creplace '([A-Z])\1+', '$1') -ceq ($b -creplace '([A-Z])\1+', '$1')
+}
+
 # Abre el cuadro del evento y devuelve qué factura y qué evento muestra.
 function Open-Cuadro {
   Stop-SiHayRara
@@ -684,7 +695,9 @@ try {
   [Win]::Hijas($principal) | ForEach-Object { $t = [Win]::Titulo($_); if ($t) { $script:conocidas[$t] = $true } }
   if ((Get-Cuadro) -or (Get-VentanaArchivo)) { throw 'Cierra primero el cuadro o la ventana de archivos que está abierta.' }
   # El botón DIAN no se exige aquí: en algunos equipos no se dibuja hasta marcar una factura.
-  if (-not (Find-Boton $formulario 'carpeta')) { throw "No veo el botón 'carpeta'. Ponte en la pestaña 'Eventos Electrónicos RADIAN' y quita cualquier ventana de encima de EmpreSis." }
+  # A veces EmpreSis aún se está dibujando (o acaba de cerrarse una ventana): se espera un poco antes de rendirse.
+  [void][Win]::SetForegroundWindow($script:principal)
+  if (-not (Esperar-Hasta { Find-Boton $formulario 'carpeta' } 20000)) { throw "No veo el botón 'carpeta'. Ponte en la pestaña 'Eventos Electrónicos RADIAN' y quita cualquier ventana de encima de EmpreSis." }
 
   # La carpeta de los radianes: se elige la primera vez y queda guardada en este equipo
   if (-not $XmlGenerados -and $app.Path) { $XmlGenerados = Join-Path (Split-Path $app.Path) 'FE\XmlGenerados' }
@@ -817,7 +830,7 @@ try {
           if ($tarde) { [void](Close-AvisoFallo $tarde) }
           $c = Open-Cuadro
         }
-        if ((ConvertTo-Comparable $c.Documento) -ne (ConvertTo-Comparable $f.Factura)) {
+        if (-not (Test-MismoDocumento $c.Documento $f.Factura)) {
           $c.Foto.Save((Join-Path $salida "$($f.Factura)-otra-factura.png"))
           Close-Cuadro $c.Ventana
           # Si aún no se ha enviado nada de esta, se deja y se sigue con las demás.
