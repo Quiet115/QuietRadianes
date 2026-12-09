@@ -210,19 +210,21 @@ $tabla.Controls.Add($aviso, 0, 3)
 
 # Fila 5: estado de EmpreSis y botones
 $filaBotones = New-Fila
-$filaBotones.ColumnCount = 4
+$filaBotones.ColumnCount = 5
 [void]$filaBotones.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
-foreach ($i in 1..3) { [void]$filaBotones.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize'))) }
+foreach ($i in 1..4) { [void]$filaBotones.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize'))) }
 $estadoApp = New-Etiqueta ''
 $botonLista = New-Boton '&Recargar lista (F5)'
+$botonComprobar = New-Boton 'Compro&bar EmpreSis'
 $botonResultados = New-Boton '&Ver resultados'
 $botonEnviar = New-Boton '&Enviar a la DIAN'
 $botonEnviar.Font = $letraGrande
 Set-Principal $botonEnviar
 $filaBotones.Controls.Add($estadoApp, 0, 0)
 $filaBotones.Controls.Add($botonLista, 1, 0)
-$filaBotones.Controls.Add($botonResultados, 2, 0)
-$filaBotones.Controls.Add($botonEnviar, 3, 0)
+$filaBotones.Controls.Add($botonComprobar, 2, 0)
+$filaBotones.Controls.Add($botonResultados, 3, 0)
+$filaBotones.Controls.Add($botonEnviar, 4, 0)
 $tabla.Controls.Add($filaBotones, 0, 4)
 
 # La columna Estado ocupa lo que sobre.
@@ -313,6 +315,24 @@ $botonCambiar.add_Click({
 $botonLista.add_Click({ $script:firma = $null; Update-Lista })
 $botonAbrir.add_Click({ if ($script:carpeta) { Start-Process explorer.exe "`"$($script:carpeta)`"" } })
 $botonResultados.add_Click({ Start-Process explorer.exe "`"$salida`"" })
+# Mira EmpreSis sin pulsar nada y dice si el programa lo ve bien. El informe queda en resultados\diagnostico.txt.
+$botonComprobar.add_Click({
+  $informe = Join-Path $salida 'diagnostico.txt'
+  if (Test-Path $informe) { Remove-Item $informe -Force }
+  $form.UseWaitCursor = $true; $botonComprobar.Enabled = $false; $botonComprobar.Text = 'Mirando...'
+  try {
+    $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'Enviar.ps1')`" -Diagnostico -SinConsola -SinPausa -Ajustes `"$Ajustes`" -Proceso $Proceso" -WindowStyle Hidden -PassThru
+    $limite = (Get-Date).AddSeconds(120)
+    while (-not $p.HasExited -and (Get-Date) -lt $limite) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 120 }
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+  } finally { $form.UseWaitCursor = $false; $botonComprobar.Enabled = $true; $botonComprobar.Text = 'Compro&bar EmpreSis' }
+  if (Test-Path $informe) {
+    $lineas = @(Get-Content $informe -Encoding UTF8)
+    $resultado = ($lineas | Where-Object { $_ -like 'RESULTADO:*' } | Select-Object -First 1) -replace '^RESULTADO:\s*', ''
+    $icono = if ($resultado -like 'Todo bien*') { 'Information' } else { 'Warning' }
+    Show-Mensaje "$resultado`n`nEl informe completo está en 'Ver resultados' (diagnostico.txt, con la imagen diagnostico-formulario.png).`nSi algo falla, mándame esos dos archivos." $icono
+  } else { Show-Mensaje 'No pude hacer la comprobación. Mira que EmpreSis esté abierto y vuelve a intentarlo.' 'Warning' }
+})
 $form.add_KeyDown({ param($quien, $e) if ($e.KeyCode -eq 'F5') { $script:firma = $null; Update-Lista; $e.Handled = $true } })
 
 # ---------- Ventanita de avance (abajo a la derecha, para no tapar EmpreSis) ----------

@@ -14,7 +14,8 @@ param(
   [switch]$SinPausa,
   [switch]$SinConsola,                # lo usa la ventana: no hay consola que apartar
   [string]$ArchivoParar,              # lo usa la ventana: si aparece este archivo, se detiene
-  [string]$SoloEstos                  # lo usa la ventana: lista de los ZIP que se confirmaron; ningún otro se envía
+  [string]$SoloEstos,                 # lo usa la ventana: lista de los ZIP que se confirmaron; ningún otro se envía
+  [switch]$Diagnostico                # no envía nada: deja en resultados un informe de lo que ve en este equipo
 )
 $ErrorActionPreference = 'Stop'
 $base = Split-Path $PSScriptRoot -Parent
@@ -109,6 +110,65 @@ public static class Win {
       }
     return donde;
   }
+  // Diferencia media por color entre la foto y el dibujo, con su esquina superior izquierda en (x, y). 0 = idéntico.
+  public static double Parecido(Bitmap foto, Bitmap boton, int x, int y) {
+    int pf, pb; var f = Pixeles(foto, out pf); var b = Pixeles(boton, out pb); long suma = 0;
+    for (int j = 0; j < boton.Height; j++) for (int k = 0; k < boton.Width * 3; k++) suma += Math.Abs(f[(y + j) * pf + x * 3 + k] - b[j * pb + k]);
+    return (double)suma / (boton.Width * boton.Height * 3);
+  }
+  // Como Buscar, pero mirando solo el DIBUJO del botón (lo que se distingue del fondo del propio botón) y pidiendo
+  // que su fondo sea liso. Sirve cuando el equipo pinta los botones con otros colores (otro tema de Windows,
+  // menos colores en la conexión remota...). Devuelve {x, y, diferencia*10, fondo*10} del centro, o null.
+  public static int[] BuscarMascara(Bitmap foto, Bitmap boton, int tolerancia, int fondoMax) {
+    int pf, pb; var f = Pixeles(foto, out pf); var b = Pixeles(boton, out pb);
+    int w = boton.Width, h = boton.Height;
+    var bb = new List<int>(); var gg = new List<int>(); var rr = new List<int>();
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++)
+      if (j == 0 || j == h - 1 || i == 0 || i == w - 1) { int k = j * pb + i * 3; bb.Add(b[k]); gg.Add(b[k + 1]); rr.Add(b[k + 2]); }
+    bb.Sort(); gg.Sort(); rr.Sort();
+    int fb = bb[bb.Count / 2], fg = gg[gg.Count / 2], fr = rr[rr.Count / 2];
+    var dx = new List<int>(); var dy = new List<int>(); var fx = new List<int>(); var fy = new List<int>();
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
+      int k = j * pb + i * 3;
+      if (Math.Abs(b[k] - fb) + Math.Abs(b[k + 1] - fg) + Math.Abs(b[k + 2] - fr) > 90) { dx.Add(i); dy.Add(j); } else { fx.Add(i); fy.Add(j); }
+    }
+    int n = dx.Count, m2 = fx.Count;
+    if (n < 8 || m2 < 4) return null;
+    int muestras = Math.Min(10, n), paso = Math.Max(1, n / muestras);
+    double mejor = 1e9; int[] donde = null;
+    for (int y = 0; y <= foto.Height - h; y++)
+      for (int x = 0; x <= foto.Width - w; x++) {
+        long pista = 0;
+        for (int q = 0; q < muestras; q++) {
+          int a1 = (y + dy[q * paso]) * pf + (x + dx[q * paso]) * 3, a2 = dy[q * paso] * pb + dx[q * paso] * 3;
+          pista += Math.Abs(f[a1] - b[a2]) + Math.Abs(f[a1 + 1] - b[a2 + 1]) + Math.Abs(f[a1 + 2] - b[a2 + 2]);
+        }
+        if (pista > (long)tolerancia * 3 * muestras * 2) continue;
+        long limite = (long)tolerancia * n * 3 + 1, suma = 0;
+        for (int q = 0; q < n && suma < limite; q++) {
+          int a1 = (y + dy[q]) * pf + (x + dx[q]) * 3, a2 = dy[q] * pb + dx[q] * 3;
+          suma += Math.Abs(f[a1] - b[a2]) + Math.Abs(f[a1 + 1] - b[a2 + 1]) + Math.Abs(f[a1 + 2] - b[a2 + 2]);
+        }
+        if (suma >= limite) continue;
+        double media = (double)suma / (n * 3);
+        // el fondo del botón tiene que ser liso: casi del mismo color en todos sus puntos
+        double mb = 0, mg = 0, mr = 0;
+        for (int q = 0; q < m2; q++) { int a1 = (y + fy[q]) * pf + (x + fx[q]) * 3; mb += f[a1]; mg += f[a1 + 1]; mr += f[a1 + 2]; }
+        mb /= m2; mg /= m2; mr /= m2;
+        double dev = 0;
+        for (int q = 0; q < m2; q++) { int a1 = (y + fy[q]) * pf + (x + fx[q]) * 3; dev += Math.Abs(f[a1] - mb) + Math.Abs(f[a1 + 1] - mg) + Math.Abs(f[a1 + 2] - mr); }
+        dev /= m2 * 3;
+        if (dev > fondoMax) continue;
+        double puntos = media + dev * 0.5;
+        if (puntos < mejor) { mejor = puntos; donde = new int[] { x + w / 2, y + h / 2, (int)(media * 10), (int)(dev * 10) }; }
+      }
+    return donde;
+  }
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr dc, int n);
+  // Bits por píxel que tiene la sesión (32 = colores completos; 16 o menos = la conexión remota recorta colores).
+  public static int BitsPorPixel() { IntPtr dc = GetDC(IntPtr.Zero); int n = GetDeviceCaps(dc, 12); ReleaseDC(IntPtr.Zero, dc); return n; }
   // Parte de píxeles casi blancos de una zona (para saber si el desplegable tiene texto).
   public static double Blancos(Bitmap foto, int x0, int y0, int ancho, int alto) {
     int paso; var f = Pixeles(foto, out paso); int n = 0, total = 0;
@@ -119,6 +179,8 @@ public static class Win {
 }
 '@
 [void][Win]::SetProcessDPIAware()
+$script:lento = 1.0          # se alarga cada espera en un equipo lento (se mide al empezar)
+$script:avisoColores = @{}
 
 # ---------- Utilidades ----------
 # Anotar nunca debe cortar un envío: si el archivo está ocupado un instante, reintenta.
@@ -134,7 +196,7 @@ function Anotar([string]$texto, [string]$color = 'Gray') {
 }
 function Anotar-Detalle([string]$texto) { Add-Registro "  $texto" }
 function Esperar-Hasta([scriptblock]$condicion, [int]$ms = 6000) {
-  $fin = (Get-Date).AddMilliseconds($ms)
+  $fin = (Get-Date).AddMilliseconds($ms * $script:lento)
   do { $v = & $condicion; if ($v) { return $v }; Start-Sleep -Milliseconds 200 } while ((Get-Date) -lt $fin)
   return $null
 }
@@ -230,9 +292,97 @@ foreach ($n in 'dian', 'carpeta', 'aceptar', 'cancelar') {
   $plantillas[$n] = New-Object System.Drawing.Bitmap((Join-Path $PSScriptRoot "plantillas\$n.png"))
 }
 # Devuelve el punto del botón dentro de la ventana, o $null si no está a la vista.
+
+# Busca el dibujo de un botón en una foto. Primero tal cual; si el equipo lo pinta con otros colores,
+# solo por el dibujo, ignorando el fondo del botón. Devuelve {x, y} o $null.
+function Find-EnFoto($foto, [string]$nombre) {
+  $d = [Win]::Buscar($foto, $plantillas[$nombre], 14)
+  if ($d) { return $d }
+  $m = [Win]::BuscarMascara($foto, $plantillas[$nombre], 26, 16)
+  if ($m) {
+    if (-not $script:avisoColores[$nombre]) {
+      $script:avisoColores[$nombre] = $true
+      Anotar-Detalle "'$nombre' reconocido por su dibujo, sin fijarse en el fondo (diferencia $($m[2] / 10), fondo $($m[3] / 10)): este equipo pinta los botones con otros colores"
+    }
+    return @($m[0], $m[1])
+  }
+  $null
+}
+
+# Cómo es este equipo, en una línea (sirve para entender por qué algo falla solo en uno).
+function Get-DatosEquipo {
+  $p = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $tema = try { if ([System.Windows.Forms.VisualStyles.VisualStyleInformation]::IsEnabledByUser) { 'temas visuales activados' } else { 'temas visuales DESACTIVADOS' } } catch { 'tema desconocido' }
+  "Windows $([Environment]::OSVersion.Version); sesión remota: $([System.Windows.Forms.SystemInformation]::TerminalServerSession); pantalla $($p.Width)x$($p.Height) a $([Win]::BitsPorPixel()) bits; zoom $([int][Win]::GetDpiForSystem()) ppp; $tema; alto contraste: $([System.Windows.Forms.SystemInformation]::HighContrast); color de botones #$('{0:X2}{1:X2}{2:X2}' -f [System.Drawing.SystemColors]::Control.R, [System.Drawing.SystemColors]::Control.G, [System.Drawing.SystemColors]::Control.B)"
+}
+
+# Informe de lo que este equipo le muestra al programa. No pulsa nada. Queda en resultados\diagnostico.txt.
+function Write-Diagnostico {
+  $l = New-Object System.Collections.ArrayList
+  $version = try { (Get-Content (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim() } catch { '?' }
+  [void]$l.Add("Informe de QuietRadianes $version - $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+  [void]$l.Add("Equipo: $(Get-DatosEquipo)")
+  $resultado = ''
+  if (-not $script:principal) {
+    [void]$l.Add('EmpreSis: no lo encuentro abierto.')
+    $resultado = 'No veo EmpreSis abierto.'
+  } else {
+    $rp = Get-Rect $script:principal
+    [void]$l.Add("EmpreSis: ventana de $($rp.Right - $rp.Left)x$($rp.Bottom - $rp.Top); escala de la ventana $([Math]::Round((Get-Escala $script:principal), 2))")
+    if (-not $script:formulario) {
+      $titulos = @([Win]::Hijas($script:principal) | ForEach-Object { [Win]::Titulo($_) } | Where-Object { $_ -and $_.Length -gt 3 } | Select-Object -First 12)
+      [void]$l.Add("Pantallas abiertas en EmpreSis: $($titulos -join ' | ')")
+      $resultado = 'EmpreSis no está en "Entrada y Edición de Mercancía". Ábrela, en la pestaña "Eventos Electrónicos RADIAN".'
+    } else {
+      $t0 = Get-Date
+      $foto = Get-FotoCruda $script:formulario
+      $ms = [int]((Get-Date) - $t0).TotalMilliseconds
+      if (-not $foto) {
+        [void]$l.Add("Captura de la pantalla: no se deja capturar ($ms ms). ¿Está minimizada la conexión remota?")
+        $resultado = 'No consigo ver la pantalla de EmpreSis (¿la conexión remota está minimizada?).'
+      } else {
+        [void]$l.Add("Captura de la pantalla: $($foto.Width)x$($foto.Height), $ms ms")
+        $foto.Save((Join-Path $salida 'diagnostico-formulario.png'))
+        # Cuántos colores hay en la captura (dato para comparar con otros equipos).
+        $colores = @{}; $muestras = 0
+        for ($x = 3; $x -lt $foto.Width; $x += 11) { for ($y = 3; $y -lt $foto.Height; $y += 9) { $k = $foto.GetPixel($x, $y).ToArgb(); $colores[$k] = 1 + [int]$colores[$k]; $muestras++ } }
+        $dominante = ($colores.Values | Measure-Object -Maximum).Maximum / [Math]::Max(1, $muestras)
+        [void]$l.Add("Colores distintos en la captura: $($colores.Count); el más repetido ocupa el $([int]($dominante * 100)) %")
+        $visto = @{}
+        foreach ($n in 'carpeta', 'dian') {
+          $t0 = Get-Date
+          $e = [Win]::Buscar($foto, $plantillas[$n], 14)
+          if ($e) { $visto[$n] = 'igual'; [void]$l.Add("Botón '$n': se ve (igual que el dibujo guardado) - $([int]((Get-Date) - $t0).TotalMilliseconds) ms"); continue }
+          $m = [Win]::BuscarMascara($foto, $plantillas[$n], 26, 16)
+          if ($m) { $visto[$n] = 'colores'; [void]$l.Add("Botón '$n': se ve, pero con otros colores (diferencia $($m[2] / 10), fondo $($m[3] / 10)). Este equipo pinta los botones distinto; se tolera."); continue }
+          $c = [Win]::Buscar($foto, $plantillas[$n], 60)
+          $cerca = if ($c) { "el sitio más parecido difiere en media $([Math]::Round([Win]::Parecido($foto, $plantillas[$n], $c[0] - [int]($plantillas[$n].Width / 2), $c[1] - [int]($plantillas[$n].Height / 2)), 1)) por color (el límite es 14)" } else { 'nada se le parece' }
+          $visto[$n] = 'no'
+          [void]$l.Add("Botón '$n': NO se ve; $cerca." + $(if ($n -eq 'dian') { ' (El botón DIAN puede no verse hasta marcar una factura.)' } else { '' }))
+        }
+        try {
+          $t0 = Get-Date
+          $trozo = $foto.Clone((New-Object System.Drawing.Rectangle(0, 0, [Math]::Min(400, $foto.Width), [Math]::Min(60, $foto.Height))), $foto.PixelFormat)
+          [void](Read-Texto $trozo); $trozo.Dispose()
+          [void]$l.Add("Lectura de texto: $([int]((Get-Date) - $t0).TotalMilliseconds) ms")
+        } catch { [void]$l.Add("Lectura de texto: FALLÓ ($($_.Exception.Message))") }
+        $foto.Dispose()
+        $resultado = switch ($visto['carpeta']) {
+          'igual'   { 'Todo bien: se ve el botón de la carpeta.' }
+          'colores' { 'Funciona, pero este equipo pinta los botones con otros colores. El programa lo tolera.' }
+          default   { 'NO se ve el botón de la carpeta. Comprueba que EmpreSis esté en "Entrada y Edición de Mercancía", pestaña "Eventos Electrónicos RADIAN", y que haya terminado de dibujarse (en un equipo lento tarda). Si ya lo está, hay que mirar la imagen diagnostico-formulario.png.' }
+        }
+      }
+    }
+  }
+  [void]$l.Add("RESULTADO: $resultado")
+  Set-Content (Join-Path $salida 'diagnostico.txt') $l -Encoding UTF8
+  $resultado
+}
+
 function Find-Boton($h, [string]$nombre) {
   $foto = Get-Foto $h
-  $donde = [Win]::Buscar($foto, $plantillas[$nombre], 14)
+  $donde = Find-EnFoto $foto $nombre
   $foto.Dispose()
   if (-not $donde) { return $null }
   $r = Get-Rect $h; $e = Get-Escala $h
@@ -483,8 +633,8 @@ function Get-Fila($factura) {
   $buscado = $buscado.Substring(0, 8)
   $foto = Get-Foto $script:formulario
   # solo la lista: la casilla con la ruta del archivo, más arriba, también contiene el CUFE
-  $dian = [Win]::Buscar($foto, $plantillas['dian'], 14)
-  if (-not $dian) { $dian = [Win]::Buscar($foto, $plantillas['carpeta'], 14) }   # van en la misma línea
+  $dian = Find-EnFoto $foto 'dian'
+  if (-not $dian) { $dian = Find-EnFoto $foto 'carpeta' }   # van en la misma línea
   $palabras = @(Read-Texto $foto -Palabras)
   $foto.Dispose()
   $cufe = $palabras | Where-Object { (ConvertTo-Comparable $_.Texto).StartsWith($buscado) -and (-not $dian -or $_.Y -gt $dian[1] + 20) } | Select-Object -Last 1
@@ -690,6 +840,7 @@ try {
   $script:idProceso = [uint32]$app.Id
   $script:principal = $app.MainWindowHandle
   $script:formulario = [Win]::Hijas($principal) | Where-Object { [Win]::Titulo($_) -like 'Entrada y Edici*' } | Select-Object -First 1
+  if ($Diagnostico) { [void](Write-Diagnostico); return }   # solo mirar: nada de clics
   if (-not $formulario) { throw 'Abre "Entrada y Edición de Mercancía", pestaña "Eventos Electrónicos RADIAN".' }
   $script:conocidas = @{}
   [Win]::Hijas($principal) | ForEach-Object { $t = [Win]::Titulo($_); if ($t) { $script:conocidas[$t] = $true } }
@@ -697,7 +848,18 @@ try {
   # El botón DIAN no se exige aquí: en algunos equipos no se dibuja hasta marcar una factura.
   # A veces EmpreSis aún se está dibujando (o acaba de cerrarse una ventana): se espera un poco antes de rendirse.
   [void][Win]::SetForegroundWindow($script:principal)
-  if (-not (Esperar-Hasta { Find-Boton $formulario 'carpeta' } 20000)) { throw "No veo el botón 'carpeta'. Ponte en la pestaña 'Eventos Electrónicos RADIAN' y quita cualquier ventana de encima de EmpreSis." }
+  # Se mide lo que tarda este equipo en una foto y una búsqueda: si es lento, todas las esperas se alargan.
+  $t0 = Get-Date
+  $fotoMedida = Get-FotoCruda $formulario
+  if ($fotoMedida) { [void](Find-EnFoto $fotoMedida 'carpeta'); $fotoMedida.Dispose() }
+  $seg = ((Get-Date) - $t0).TotalSeconds
+  $script:lento = [Math]::Min(4.0, [Math]::Max(1.0, $seg / 1.0))
+  Anotar-Detalle "equipo: $(Get-DatosEquipo)"
+  Anotar-Detalle "velocidad: una foto y una búsqueda tardan $([Math]::Round($seg, 2)) s; las esperas se multiplican por $([Math]::Round($script:lento, 1))"
+  if (-not (Esperar-Hasta { Find-Boton $formulario 'carpeta' } 20000)) {
+    try { [void](Write-Diagnostico) } catch { }
+    throw "No veo el botón 'carpeta'. Ponte en la pestaña 'Eventos Electrónicos RADIAN' y quita cualquier ventana de encima de EmpreSis. Dejé un informe en la carpeta de resultados (diagnostico.txt)."
+  }
 
   # La carpeta de los radianes: se elige la primera vez y queda guardada en este equipo
   if (-not $XmlGenerados -and $app.Path) { $XmlGenerados = Join-Path (Split-Path $app.Path) 'FE\XmlGenerados' }

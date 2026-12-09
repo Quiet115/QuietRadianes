@@ -28,6 +28,10 @@ Si EmpreSis pregunta *¿Desea Generar una nueva Entrada por Compras?*, la aplica
 
 Antes de aceptar cada evento, el programa lee en pantalla el número de la factura y el código del evento. Si no coinciden o aparece una ventana que no conoce, cancela y no envía.
 
+## Si algo no funciona en un equipo
+
+Con EmpreSis abierto, pulsa **Comprobar EmpreSis**: mira la pantalla sin pulsar nada y dice si el programa ve sus botones. Deja el informe `diagnostico.txt` y la imagen `diagnostico-formulario.png` en **Ver resultados**.
+
 ## Actualizar
 
 Arriba a la derecha está **Buscar actualizaciones**; cuando hay una versión nueva, ese enlace lo dice. Nada se actualiza sin pulsarlo.
