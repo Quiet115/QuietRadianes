@@ -558,6 +558,7 @@ function Invoke-Boton($h, [string]$nombre, [scriptblock]$efecto, [int]$esperaMs 
     $v = Esperar-Hasta $efecto $esperaMs
     if ($v) { return $v }
     Anotar-Detalle "sin efecto: '$nombre' ($forma)"
+    Stop-SiHayRara   # un aviso delante explica el clic sin efecto: se atiende en vez de seguir pulsando
     $script:intento++
     $img = Get-FotoCruda $script:principal
     if ($img) { $img.Save((Join-Path $salida "sin-efecto-$($script:intento)-$nombre-$forma.png")); $img.Dispose() }
@@ -648,6 +649,15 @@ function Stop-SiHayRara {
   if (Answer-PreguntaEntrada) { Start-Sleep -Milliseconds 300 }
   $v = Get-VentanaRara
   if ($v) {
+    # "¡Falló ... de esta Factura!" puede llegar tarde, cuando el programa ya está haciendo otra cosa (la DIAN a
+    # veces tarda en contestar). Solo tiene Aceptar y cerrarlo no envía nada: se cierra y el último evento
+    # aceptado se da por no registrado; la factura se reintenta al final.
+    $dicho = ''
+    try { $dicho = Close-AvisoFallo $v } catch { }
+    if ($dicho) {
+      $script:falloDIAN = $dicho
+      throw "la DIAN no registró el último evento: $dicho"
+    }
     $f = Get-FotoCruda $v
     if ($f) { $f.Save((Join-Path $salida "ventana-inesperada-$(Get-Date -Format 'HHmmss').png")); $f.Dispose() }
     throw "Apareció una ventana que no conozco: '$([Win]::Titulo($v))'. Revísala en EmpreSis."
@@ -1159,6 +1169,7 @@ try {
     $enviados = @($previos[$f.Archivo] | Where-Object { $_ })
     $script:interrumpido = $false
     $script:archivoInvalido = $null
+    $script:falloDIAN = $null
     $yaCargada = $false
     $saltar = $false
     $resultado = ''
@@ -1301,6 +1312,17 @@ try {
         Add-Historial $f '' 'no válida'
         $resultado = "NO VÁLIDA: EmpreSis no la acepta («$dicho»)$(if ($apartada) { '. Pasó a la carpeta RADIAN NO VALIDOS' })"
         Anotar "$($f.Factura): $resultado" 'Yellow'
+      } elseif ($script:falloDIAN) {
+        # La DIAN no registró el último evento aceptado (el aviso llegó tarde). No se detiene todo: se anota como
+        # fallo de esa factura y se reintenta al final, igual que cuando el aviso llega a tiempo.
+        $dicho = $script:falloDIAN; $script:falloDIAN = $null
+        $ultimo = if ($enviados) { $enviados[-1] } else { '' }
+        if ($enviados) { $enviados = @($enviados | Select-Object -SkipLast 1) }
+        $estado = 'rechazada'
+        $antes = if ($enviados) { " (antes se enviaron $($enviados -join ', '))" } else { '' }
+        $resultado = "FALLÓ EL ENVÍO$(if ($ultimo) { " del $ultimo" }): $dicho$antes. Repite más tarde"
+        Add-Historial $f ($enviados -join ' ') $estado
+        Anotar "$($f.Factura): fallo de la DIAN$(if ($ultimo) { " en el $ultimo" }): $dicho" 'Yellow'
       } else {
         Add-Historial $f ($enviados -join ' ') "detenida: $motivo"
         $yaEnviados = if ($enviados) { " (se enviaron $($enviados -join ', '))" } else { '' }

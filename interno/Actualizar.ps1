@@ -17,6 +17,33 @@ $turno = New-Object System.Threading.Mutex($true, 'Local\QuietRadianes-envio', [
 if (-not $libre) { $turno.Dispose(); throw 'Hay un envío en marcha. Actualiza cuando termine.' }
 
 $trabajo = Join-Path ([IO.Path]::GetTempPath()) ('quietradianes-' + [Guid]::NewGuid().ToString('N'))
+
+# Baja un archivo probando varios caminos, porque en algunas redes no se llega a todos los servidores de GitHub
+# (los archivos de las versiones se sirven desde otro servidor que algunas redes bloquean). Si ninguno sirve, el
+# mensaje dice cuál falló y por qué.
+function Get-Archivo([string[]]$direcciones, [string]$destino, [int]$minimo = 20000) {
+  $fallos = @()
+  $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+  foreach ($u in $direcciones) {
+    $servidor = ([uri]$u).Host
+    if (Test-Path $destino) { Remove-Item $destino -Force -ErrorAction SilentlyContinue }
+    try {
+      Invoke-WebRequest $u -OutFile $destino -UseBasicParsing -Headers @{ 'User-Agent' = 'QuietRadianes' } -TimeoutSec 120
+      if ((Get-Item $destino).Length -ge $minimo) { return }
+      $fallos += "${servidor}: llegó un archivo demasiado pequeño"
+    } catch { $fallos += "${servidor}: $($_.Exception.Message)" }
+    # Otro programa de red de Windows: a veces pasa donde PowerShell no.
+    if (Test-Path $curl) {
+      if (Test-Path $destino) { Remove-Item $destino -Force -ErrorAction SilentlyContinue }
+      try {
+        $p = Start-Process $curl -ArgumentList @('-L', '--fail', '--silent', '--ssl-no-revoke', '--max-time', '120', '-o', "`"$destino`"", "`"$u`"") -Wait -PassThru -WindowStyle Hidden
+        if ($p.ExitCode -eq 0 -and (Test-Path $destino) -and (Get-Item $destino).Length -ge $minimo) { return }
+        $fallos += "$servidor (curl): código $($p.ExitCode)"
+      } catch { $fallos += "$servidor (curl): $($_.Exception.Message)" }
+    }
+  }
+  throw "No pude descargar la versión nueva. Probé: $($fallos -join ' | '). Si en el navegador de este equipo sí abre github.com, descarga a mano el instalador de la última versión y ábrelo; si no, esta red bloquea GitHub."
+}
 try {
   New-Item -ItemType Directory $trabajo -Force | Out-Null
   $zip = $ZipLocal
@@ -24,7 +51,10 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $zip = Join-Path $trabajo 'nueva.zip'
     # El ZIP que se adjunta a cada versión (no el del código): así el código no necesita ser público.
-    Invoke-WebRequest "https://github.com/$Repo/releases/download/$Etiqueta/QuietRadianes-$($Etiqueta -replace '^v', '').zip" -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'QuietRadianes' }
+    Get-Archivo @(
+      "https://github.com/$Repo/releases/download/$Etiqueta/QuietRadianes-$($Etiqueta -replace '^v', '').zip",
+      "https://github.com/$Repo/archive/refs/tags/$Etiqueta.zip"   # el código de esa versión, desde otro servidor
+    ) $zip
   }
   $sacado = Join-Path $trabajo 'zip'
   Expand-Archive $zip -DestinationPath $sacado -Force
