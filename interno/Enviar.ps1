@@ -352,13 +352,27 @@ function Write-Diagnostico {
         foreach ($n in 'carpeta', 'dian') {
           $t0 = Get-Date
           $e = [Win]::Buscar($foto, $plantillas[$n], 14)
-          if ($e) { $visto[$n] = 'igual'; [void]$l.Add("Botón '$n': se ve (igual que el dibujo guardado) - $([int]((Get-Date) - $t0).TotalMilliseconds) ms"); continue }
+          if ($e) { $visto[$n] = 'igual'; [void]$l.Add("Botón '$n': se ve (igual que el dibujo guardado) en ($($e[0]), $($e[1])) - $([int]((Get-Date) - $t0).TotalMilliseconds) ms"); continue }
           $m = [Win]::BuscarMascara($foto, $plantillas[$n], 26, 16)
           if ($m) { $visto[$n] = 'colores'; [void]$l.Add("Botón '$n': se ve, pero con otros colores (diferencia $($m[2] / 10), fondo $($m[3] / 10)). Este equipo pinta los botones distinto; se tolera."); continue }
           $c = [Win]::Buscar($foto, $plantillas[$n], 60)
           $cerca = if ($c) { "el sitio más parecido difiere en media $([Math]::Round([Win]::Parecido($foto, $plantillas[$n], $c[0] - [int]($plantillas[$n].Width / 2), $c[1] - [int]($plantillas[$n].Height / 2)), 1)) por color (el límite es 14)" } else { 'nada se le parece' }
           $visto[$n] = 'no'
-          [void]$l.Add("Botón '$n': NO se ve; $cerca." + $(if ($n -eq 'dian') { ' (El botón DIAN puede no verse hasta marcar una factura.)' } else { '' }))
+          [void]$l.Add("Botón '$n': NO se ve por su dibujo; $cerca." + $(if ($n -eq 'dian') { ' (El botón DIAN puede no verse hasta marcar una factura.)' } else { '' }))
+          if ($n -eq 'carpeta') {
+            # ¿Se puede localizar por otro camino? Se guarda un recorte ampliado de ese sitio para verlo.
+            $alt = Find-Alternativo $foto 'carpeta'
+            if ($alt) {
+              $visto[$n] = 'alternativo'
+              [void]$l.Add("  Pero se localiza por el botón DIAN o por la última posición conocida: ($($alt[0]), $($alt[1])).")
+              $rc = New-Object System.Drawing.Rectangle([Math]::Max(0, $alt[0] - 24), [Math]::Max(0, $alt[1] - 18), 48, 36)
+              if ($rc.Right -le $foto.Width -and $rc.Bottom -le $foto.Height) {
+                $z = $foto.Clone($rc, $foto.PixelFormat); $g2 = New-Object System.Drawing.Bitmap(($rc.Width * 8), ($rc.Height * 8))
+                $gg = [System.Drawing.Graphics]::FromImage($g2); $gg.InterpolationMode = 'NearestNeighbor'; $gg.DrawImage($z, 0, 0, $g2.Width, $g2.Height); $gg.Dispose()
+                $g2.Save((Join-Path $salida 'diagnostico-carpeta.png')); $g2.Dispose(); $z.Dispose()
+              }
+            }
+          }
         }
         try {
           $t0 = Get-Date
@@ -370,6 +384,7 @@ function Write-Diagnostico {
         $resultado = switch ($visto['carpeta']) {
           'igual'   { 'Todo bien: se ve el botón de la carpeta.' }
           'colores' { 'Funciona, pero este equipo pinta los botones con otros colores. El programa lo tolera.' }
+          'alternativo' { 'Funciona: el botón de la carpeta se localiza por el botón DIAN que tiene al lado (su dibujo en este equipo es distinto).' }
           default   { 'NO se ve el botón de la carpeta. Comprueba que EmpreSis esté en "Entrada y Edición de Mercancía", pestaña "Eventos Electrónicos RADIAN", y que haya terminado de dibujarse (en un equipo lento tarda). Si ya lo está, hay que mirar la imagen diagnostico-formulario.png.' }
         }
       }
@@ -380,9 +395,116 @@ function Write-Diagnostico {
   $resultado
 }
 
+
+# ---------- Si el dibujo de un botón no coincide en este equipo: otras formas de localizarlo ----------
+function Get-Distancia([string]$a, [string]$b) {
+  # Distancia de edición (letras que hay que cambiar, quitar o añadir), con dos filas en lugar de una tabla.
+  $antes = 0..$b.Length
+  for ($i = 1; $i -le $a.Length; $i++) {
+    $fila = New-Object 'int[]' ($b.Length + 1)
+    $fila[0] = $i
+    for ($j = 1; $j -le $b.Length; $j++) {
+      $cambio = if ($a[$i - 1] -eq $b[$j - 1]) { 0 } else { 1 }
+      $quitar = $antes[$j] + 1
+      $poner = $fila[$j - 1] + 1
+      $igual = $antes[$j - 1] + $cambio
+      $fila[$j] = [Math]::Min([Math]::Min($quitar, $poner), $igual)
+    }
+    $antes = $fila
+  }
+  $antes[$b.Length]
+}
+# ¿La palabra leída es la esperada, aunque el reconocimiento de texto se equivoque en una letra?
+function Test-Parecida([string]$leida, [string]$esperada) {
+  $a = ($leida.ToLowerInvariant() -replace '[^a-z]', '')
+  if (-not $a -or [Math]::Abs($a.Length - $esperada.Length) -gt 1) { return $false }
+  (Get-Distancia $a $esperada) -le 1
+}
+# Los botones de texto (Aceptar, Cancelar) se localizan por su rótulo, en la mitad de abajo de la ventana.
+function Find-PorTexto($foto, [string]$palabra) {
+  $w = $foto.Width; $h = $foto.Height; $mitad = [int]($h * 0.5); $medio = [int]($w * 0.5)
+  # El reconocimiento de texto se salta a veces las palabras sueltas dentro de un recuadro: si no sale en la
+  # imagen entera, se prueba solo con la mitad de abajo y con cada cuarto de esa mitad.
+  $zonas = @(@(0, 0, $w, $h), @(0, $mitad, $w, ($h - $mitad)), @(0, $mitad, $medio, ($h - $mitad)), @($medio, $mitad, ($w - $medio), ($h - $mitad)))
+  $todas = @()
+  foreach ($zona in $zonas) {
+    $entera = $zona[2] -eq $w -and $zona[3] -eq $h
+    $trozo = if ($entera) { $foto } else { $foto.Clone((New-Object System.Drawing.Rectangle($zona[0], $zona[1], $zona[2], $zona[3])), $foto.PixelFormat) }
+    try { $leidas = @(Read-Texto $trozo -Palabras) } finally { if (-not $entera) { $trozo.Dispose() } }
+    $dentro = @($leidas | ForEach-Object { [pscustomobject]@{ Texto = $_.Texto; X = $_.X + $zona[0]; Y = $_.Y + $zona[1] } })
+    $todas += $dentro
+    $hallada = @($dentro | Where-Object { (Test-Parecida $_.Texto $palabra) -and $_.Y -gt ($h * 0.4) } | Sort-Object Y -Descending)
+    if ($hallada) { return @([int]$hallada[0].X, [int]$hallada[0].Y) }
+  }
+  Anotar-Detalle "no encuentro el texto '$palabra'; en la imagen de $($w)x$($h) leí: $(($todas | Select-Object -First 40 | ForEach-Object { "$($_.Texto)@$($_.X),$($_.Y)" }) -join ' ')"
+  $null
+}
+# ¿Hay un dibujo (no un fondo liso) en ese punto? Evita pulsar en un hueco.
+function Test-HayDibujo($foto, $p) {
+  $x0 = $p[0] - 8; $y0 = $p[1] - 8
+  if ($x0 -lt 0 -or $y0 -lt 0 -or $x0 + 16 -gt $foto.Width -or $y0 + 16 -gt $foto.Height) { return $false }
+  $v = New-Object System.Collections.ArrayList
+  for ($y = $y0; $y -lt $y0 + 16; $y++) { for ($x = $x0; $x -lt $x0 + 16; $x++) { $c = $foto.GetPixel($x, $y); [void]$v.Add(0.3 * $c.R + 0.59 * $c.G + 0.11 * $c.B) } }
+  $media = ($v | Measure-Object -Average).Average
+  $dev = [Math]::Sqrt((($v | ForEach-Object { ($_ - $media) * ($_ - $media) }) | Measure-Object -Average).Average)
+  $dev -gt 6
+}
+# ¿Se lee el rótulo "Cargar Archivo XML / ZIP"? Solo existe en la pestaña de eventos.
+function Test-Rotulo($foto) {
+  $palabras = @(Read-Texto $foto -Palabras | ForEach-Object { $_.Texto })
+  (@($palabras | Where-Object { Test-Parecida $_ 'cargar' }).Count -gt 0) -and (@($palabras | Where-Object { Test-Parecida $_ 'archivo' }).Count -gt 0)
+}
+# La distancia entre el botón de la carpeta y el DIAN es siempre la misma en pantalla: se recuerda la última vista.
+$archivoPosiciones = Join-Path $Ajustes 'posiciones.json'
+function Get-Posiciones { try { Get-Content $archivoPosiciones -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null } }
+function Save-Posiciones($foto) {
+  $c = [Win]::Buscar($foto, $plantillas['carpeta'], 14)
+  if (-not $c) { return }
+  $d = [Win]::Buscar($foto, $plantillas['dian'], 14)
+  $datos = [ordered]@{ ancho = $foto.Width; alto = $foto.Height; carpeta = @($c[0], $c[1]) }
+  if ($d) { $datos['dian'] = @($d[0], $d[1]); $datos['desplazamiento'] = @(($c[0] - $d[0]), ($c[1] - $d[1])) }
+  New-Item -ItemType Directory $Ajustes -Force | Out-Null
+  ($datos | ConvertTo-Json -Compress) | Set-Content $archivoPosiciones -Encoding UTF8
+}
+function Find-Alternativo($foto, [string]$nombre) {
+  if ($nombre -in 'aceptar', 'cancelar') {
+    $p = Find-PorTexto $foto $nombre
+    if ($p) { Anotar-Detalle "'$nombre' localizado por su texto (el dibujo guardado no coincide en este equipo)"; return $p }
+    return $null
+  }
+  if ($nombre -ne 'carpeta') { return $null }
+  $g = Get-Posiciones
+  $d = Find-EnFoto $foto 'dian'
+  if ($d) {
+    # el botón DIAN está a la vista: la carpeta queda a su izquierda, a la distancia de siempre (por defecto 65 px)
+    $des = if ($g -and $g.desplazamiento) { @([int]$g.desplazamiento[0], [int]$g.desplazamiento[1]) } else { @(-65, -1) }
+    $p = @(($d[0] + $des[0]), ($d[1] + $des[1]))
+    if (Test-HayDibujo $foto $p) { Anotar-Detalle "'carpeta' localizado junto al botón DIAN (el dibujo guardado no coincide en este equipo)"; return $p }
+  }
+  # Sin DIAN a la vista: la última posición vista, solo si la pantalla mide lo mismo y se lee el rótulo de la pestaña.
+  if ($g -and [int]$g.ancho -eq $foto.Width -and [int]$g.alto -eq $foto.Height) {
+    $p = @([int]$g.carpeta[0], [int]$g.carpeta[1])
+    $dibujo = Test-HayDibujo $foto $p
+    $rotulo = if ($dibujo) { Test-Rotulo $foto } else { $false }
+    if ($dibujo -and $rotulo) { Anotar-Detalle "'carpeta' en la última posición conocida (el dibujo guardado no coincide en este equipo)"; return $p }
+    Anotar-Detalle "última posición de 'carpeta' descartada: hay dibujo en ese punto: $dibujo; se lee el rótulo de la pestaña: $rotulo"
+  } elseif ($g) {
+    Anotar-Detalle "última posición de 'carpeta' descartada: la pantalla mide $($foto.Width)x$($foto.Height) y antes $($g.ancho)x$($g.alto)"
+  }
+  $null
+}
+
 function Find-Boton($h, [string]$nombre) {
   $foto = Get-Foto $h
   $donde = Find-EnFoto $foto $nombre
+  if ($donde) {
+    # Con el dibujo reconocido tal cual, se aprovecha para recordar dónde están los botones (una vez al día).
+    if ($nombre -eq 'carpeta' -and (-not (Test-Path $archivoPosiciones) -or (Get-Item $archivoPosiciones).LastWriteTime.Date -lt (Get-Date).Date) -and ([Win]::Buscar($foto, $plantillas['carpeta'], 14))) {
+      try { Save-Posiciones $foto } catch { }
+    }
+  } else {
+    $donde = Find-Alternativo $foto $nombre
+  }
   $foto.Dispose()
   if (-not $donde) { return $null }
   $r = Get-Rect $h; $e = Get-Escala $h
@@ -583,7 +705,13 @@ function Open-Cuadro {
 }
 function Close-Cuadro($cuadro) {
   if (-not (Get-Cuadro)) { return }
-  $cerrado = Invoke-Boton $cuadro 'cancelar' { -not (Get-Cuadro) }
+  $cerrado = $null
+  try { $cerrado = Invoke-Boton $cuadro 'cancelar' { -not (Get-Cuadro) } } catch { Anotar-Detalle "no pude pulsar Cancelar: $($_.Exception.Message)" }
+  if (-not $cerrado) {
+    # Cerrar la ventana del cuadro no envía nada: es lo mismo que cancelar.
+    [void][Win]::PostMessage($cuadro, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    $cerrado = Esperar-Hasta { -not (Get-Cuadro) } 4000
+  }
   if (-not $cerrado) { throw 'No pude cancelar el cuadro del evento: pulsa Cancelar tú.' }
 }
 
@@ -1068,6 +1196,8 @@ try {
       Anotar "$($f.Factura): $resultado" $(if ($estado -in 'revisar', 'rechazada') { 'Yellow' } else { 'Green' })
     } catch {
       $motivo = $_.Exception.Message
+      # Sea cual sea el fallo, el cuadro del evento no se deja abierto (se cancela: no se envía nada).
+      try { $abierto = Get-Cuadro; if ($abierto) { Close-Cuadro $abierto } } catch { }
       if ($script:interrumpido -and [int]$pausas[$f.Archivo] -lt 5) {
         $pausas[$f.Archivo] = [int]$pausas[$f.Archivo] + 1
         $previos[$f.Archivo] = $enviados
