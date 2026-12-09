@@ -578,7 +578,11 @@ function Get-Cuadro {
 }
 # Cualquier mensaje o ventana con título que no estuviera al empezar.
 function Get-VentanaRara {
-  $mensaje = [Win]::Superiores($script:idProceso) | Where-Object { [Win]::Clase($_) -eq '#32770' -and [Win]::Titulo($_) -notlike 'Seleccione su Archivo*' } | Select-Object -First 1
+  # Los avisos de EmpreSis ("¡Atención!") no siempre son ventanas estándar de Windows: se reconocen también por su título.
+  $mensaje = [Win]::Superiores($script:idProceso) | Where-Object {
+    $_ -ne $script:principal -and [Win]::Titulo($_) -notlike 'Seleccione su Archivo*' -and [Win]::Titulo($_) -notlike '*Evento Electr*' -and
+    ([Win]::Clase($_) -eq '#32770' -or [Win]::Titulo($_) -match '(?i)atenci')
+  } | Select-Object -First 1
   if ($mensaje) { return $mensaje }
   [Win]::Hijas($script:principal) | Where-Object {
     $t = [Win]::Titulo($_)
@@ -837,6 +841,37 @@ function Close-AvisoYaCargada($v) {
   return $true
 }
 
+
+# EmpreSis avisa "¡Archivo no válido como Factura Electrónica!" cuando no sabe leer el ZIP. Es un aviso suyo (no
+# siempre una ventana estándar de Windows) y bloquea la pantalla: se lee, se cierra y esa factura se deja aparte.
+# Devuelve el texto del aviso, o '' si la ventana es otra cosa.
+function Close-AvisoArchivoInvalido($v) {
+  $texto = ([Win]::Hijas($v) | ForEach-Object { [Win]::Titulo($_) } | Where-Object { $_ }) -join ' '
+  $foto = Get-FotoCruda $v
+  if ($texto -notmatch '(?i)archivo\s+no\s+v.lido|no\s+v.lido\s+como') {
+    if ($foto) { $texto = Read-Texto $foto }
+  }
+  if ($texto -notmatch '(?i)archivo\s+no\s+v.lido|no\s+v.lido\s+como') { if ($foto) { $foto.Dispose() }; return '' }
+  if ($foto) { $foto.Save((Join-Path $salida "aviso-archivo-invalido-$(Get-Date -Format 'HHmmss').png")) }
+  # Cerrar: el botón "Aceptar" (de cualquier clase), o su texto en la imagen, o cerrar la ventana.
+  $boton = [Win]::Hijas($v) | Where-Object { ([Win]::Titulo($_) -replace '[&\s]', '') -match '^(?i)aceptar$' } | Select-Object -First 1
+  if ($boton) { [void][Win]::PostMessage($boton, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+  if (-not (Esperar-Hasta { -not (Get-VentanaRara) } 2500) -and $foto) {
+    $donde = Find-PorTexto $foto 'aceptar'
+    if ($donde) {
+      $rv = Get-Rect $v; $ev = Get-Escala $v
+      $pv = New-Object Win+POINT; $pv.X = $rv.Left + [int]($donde[0] * $ev); $pv.Y = $rv.Top + [int]($donde[1] * $ev)
+      [void][Win]::ScreenToClient($v, [ref]$pv)
+      Send-Clic $v $pv
+    }
+  }
+  if (-not (Esperar-Hasta { -not (Get-VentanaRara) } 2500)) { [void][Win]::PostMessage($v, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+  if ($foto) { $foto.Dispose() }
+  if (-not (Esperar-Hasta { -not (Get-VentanaRara) } 3000)) { throw 'EmpreSis avisó de que el archivo no es válido y no pude cerrar el aviso: pulsa Aceptar tú.' }
+  if ($texto -match '(?i)¡?\s*(archivo\s+no\s+v.lido[^!]*)!?') { return ($Matches[1] -replace '\s+', ' ').Trim() }
+  'archivo no válido'
+}
+
 # Carga el ZIP. Devuelve $true si EmpreSis avisó de que ese documento ya estaba cargado.
 function Open-Archivo($factura) {
   $ruta = $factura.Ruta
@@ -864,7 +899,16 @@ function Open-Archivo($factura) {
   } 12000
   if ($aviso -isnot [IntPtr]) { $aviso = Esperar-Hasta { if (Answer-PreguntaEntrada) { return }; Get-VentanaRara } 1500 }
   $yaEstaba = $false
-  if ($aviso) { $yaEstaba = Close-AvisoYaCargada $aviso }
+  if ($aviso) {
+    $yaEstaba = Close-AvisoYaCargada $aviso
+    if (-not $yaEstaba) {
+      $invalido = Close-AvisoArchivoInvalido $aviso
+      if ($invalido) {
+        $script:saltar = $true   # esta factura se deja aparte y se sigue con las demás
+        throw "EmpreSis no acepta este archivo («$invalido»). No se envió nada: revisa esa factura aparte"
+      }
+    }
+  }
   Stop-SiHayRara
   return $yaEstaba
 }
@@ -954,6 +998,33 @@ function Select-Carpeta([string]$deEmpreSis, [string]$actual) {
   }
 }
 
+
+# Las capturas de lo que salió bien no se acumulan: pasados unos días se borran solas. Solo se borran las de
+# facturas cuyo último resultado fue "completa" (las de facturas con algún problema se conservan más tiempo).
+$DiasFotosBuenas = 30
+$DiasFotosOtras = 90
+function Remove-FotosViejas {
+  $buenas = @{}
+  if (Test-Path $historial) {
+    try {
+      foreach ($fila in (Import-Csv $historial -Delimiter ';' -Encoding UTF8)) { $buenas["$($fila.Factura)"] = ($fila.Estado -eq 'completa') }
+    } catch { return }
+  }
+  $quitadas = 0
+  foreach ($foto in Get-ChildItem $salida -Filter *.png -File -ErrorAction SilentlyContinue) {
+    $dias = ((Get-Date) - $foto.LastWriteTime).TotalDays
+    # <factura>-030.png, -032.png, -033.png: lo que el programa vio antes de cada envío
+    if ($foto.BaseName -match '^(?<factura>.+)-(030|032|033)$') {
+      if ($buenas[$Matches['factura']] -and $dias -gt $DiasFotosBuenas) { Remove-Item $foto.FullName -Force -ErrorAction SilentlyContinue; $quitadas++ }
+    }
+    # capturas de avisos y fallos: se guardan más tiempo por si hace falta revisarlas
+    elseif ($foto.BaseName -match '^(sin-efecto|fallo|pregunta-entrada|aviso-fallo|aviso-archivo|ventana-inesperada|\d+-otra-factura|\d+-no-esperado)' -or $foto.BaseName -match '(otra-factura|no-esperado)$') {
+      if ($dias -gt $DiasFotosOtras) { Remove-Item $foto.FullName -Force -ErrorAction SilentlyContinue; $quitadas++ }
+    }
+  }
+  if ($quitadas) { Anotar-Detalle "capturas viejas borradas: $quitadas (de lo enviado bien, más de $DiasFotosBuenas días; de avisos, más de $DiasFotosOtras)" }
+}
+
 # ---------- Programa ----------
 $pausa = { if (-not $SinPausa) { Write-Host ''; Read-Host 'Pulsa Enter AQUÍ para cerrar' | Out-Null } }
 try {
@@ -969,6 +1040,7 @@ try {
   $script:principal = $app.MainWindowHandle
   $script:formulario = [Win]::Hijas($principal) | Where-Object { [Win]::Titulo($_) -like 'Entrada y Edici*' } | Select-Object -First 1
   if ($Diagnostico) { [void](Write-Diagnostico); return }   # solo mirar: nada de clics
+  try { Remove-FotosViejas } catch { }   # limpieza de capturas viejas de lo que salió bien
   if (-not $formulario) { throw 'Abre "Entrada y Edición de Mercancía", pestaña "Eventos Electrónicos RADIAN".' }
   $script:conocidas = @{}
   [Win]::Hijas($principal) | ForEach-Object { $t = [Win]::Titulo($_); if ($t) { $script:conocidas[$t] = $true } }

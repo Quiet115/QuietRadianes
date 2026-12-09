@@ -1,6 +1,6 @@
 [package]
 name = "quietradianes-instalar"
-version = "1.0.7"
+version = "1.0.8"
 edition = "2021"
 
 # Sin dependencias: solo la biblioteca estandar.

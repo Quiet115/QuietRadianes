@@ -28,6 +28,14 @@ Si EmpreSis pregunta *¿Desea Generar una nueva Entrada por Compras?*, la aplica
 
 Antes de aceptar cada evento, el programa lee en pantalla el número de la factura y el código del evento. Si no coinciden o aparece una ventana que no conoce, cancela y no envía.
 
+## Capturas
+
+Antes de cada evento el programa guarda una captura en `resultados`. Las de facturas que quedaron completas se borran solas a los 30 días; las de avisos y fallos, a los 90.
+
+## Si EmpreSis no acepta un archivo
+
+Si EmpreSis avisa «Archivo no válido como Factura Electrónica», el programa cierra el aviso, deja esa factura marcada como no revisada y sigue con las demás. Esa factura se sube aparte.
+
 ## Si algo no funciona en un equipo
 
 Con EmpreSis abierto, pulsa **Comprobar EmpreSis**: mira la pantalla sin pulsar nada y dice si el programa ve sus botones. Deja el informe `diagnostico.txt` y la imagen `diagnostico-formulario.png` en **Ver resultados**.
