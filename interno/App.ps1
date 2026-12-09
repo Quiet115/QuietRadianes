@@ -50,7 +50,7 @@ function Format-Cuantas([int]$n) { if ($n -eq 1) { '1 factura' } else { "$n fact
 # El informe del motor grita en mayúsculas; en pantalla se dice normal.
 function Format-Resultado([string]$r) {
   $r -replace '^ENVIADA: 030, 032, 033', 'Enviada (030, 032, 033)' -replace '^YA ESTABA SUBIDA: no le falta ningún evento', 'Ya estaba completa' `
-     -replace '^ESTABA INCOMPLETA: se enviaron (.+?)(;|$)', 'Estaba incompleta: se enviaron $1$2' -replace '^NO REVISADA:', 'No revisada:' -replace '^FALLÓ EL ENVÍO', 'Falló el envío' -replace '^ENVIADA al segundo intento', 'Enviada al segundo intento' `
+     -replace '^ESTABA INCOMPLETA: se enviaron (.+?)(;|$)', 'Estaba incompleta: se enviaron $1$2' -replace '^NO REVISADA:', 'No revisada:' -replace '^NO VÁLIDA:', 'No válida:' -replace '^FALLÓ EL ENVÍO', 'Falló el envío' -replace '^ENVIADA al segundo intento', 'Enviada al segundo intento' `
      -replace '^AQUÍ SE DETUVO:', 'Aquí se detuvo:' -replace '^SIN PROCESAR$', 'Sin procesar' -replace '; la lista muestra 3$', '' -replace '; OJO:', '. Ojo:'
 }
 
@@ -473,7 +473,7 @@ function Complete-Envio {
   $form.WindowState = 'Normal'
   $form.Activate()
 
-  $bien = 0; $mal = 0
+  $bien = 0; $mal = 0; $aparte = 0
   if ($filas.Count) {
     $lista.BeginUpdate()
     $lista.Items.Clear()
@@ -485,6 +485,9 @@ function Complete-Envio {
       $item.ToolTipText = $dicho
       if ($fila.Resultado -match '^(ENVIADA|YA ESTABA|ESTABA INCOMPLETA)' -and $fila.Resultado -notmatch 'OJO') {
         $item.BackColor = [System.Drawing.Color]::FromArgb(222, 244, 228); $bien++
+      } elseif ($fila.Resultado -match '^NO V.LIDA') {
+        # EmpreSis no acepta ese archivo: se apartó y se siguió. Se ve en la lista, pero no es un fallo del envío.
+        $item.BackColor = [System.Drawing.Color]::FromArgb(236, 236, 236); $aparte++
       } else {
         $item.BackColor = if ($fila.Resultado -match '^AQU') { [System.Drawing.Color]::FromArgb(250, 215, 215) } else { [System.Drawing.Color]::FromArgb(255, 243, 205) }
         $mal++
@@ -493,7 +496,7 @@ function Complete-Envio {
     }
     $lista.EndUpdate()
     Resize-Columnas
-    $resumen.Text = "Resultado: $bien $(if ($bien -eq 1) { 'completa' } else { 'completas' })" + $(if ($mal) { ", $mal por revisar" } else { '' })
+    $resumen.Text = "Resultado: $bien $(if ($bien -eq 1) { 'completa' } else { 'completas' })" + $(if ($mal) { ", $mal por revisar" } else { '' }) + $(if ($aparte) { ", $aparte no válida$(if ($aparte -gt 1) { 's' }) (en la carpeta RADIAN NO VALIDOS)" } else { '' })
     $vacio.Visible = $false
   } else {
     $script:firma = $null

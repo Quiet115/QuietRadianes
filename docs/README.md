@@ -34,7 +34,7 @@ Antes de cada evento el programa guarda una captura en `resultados`. Las de fact
 
 ## Si EmpreSis no acepta un archivo
 
-Si EmpreSis avisa «Archivo no válido como Factura Electrónica», el programa cierra el aviso, deja esa factura marcada como no revisada y sigue con las demás. Esa factura se sube aparte.
+Si EmpreSis avisa «Archivo no válido como Factura Electrónica», el programa le da Aceptar, **no lo reintenta**, mueve ese ZIP a la subcarpeta `RADIAN NO VALIDOS` de la carpeta de radianes y sigue con las demás. Queda anotado en el informe ("No válida"), sin alarma.
 
 ## Si algo no funciona en un equipo
 

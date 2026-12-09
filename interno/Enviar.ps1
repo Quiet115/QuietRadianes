@@ -904,8 +904,8 @@ function Open-Archivo($factura) {
     if (-not $yaEstaba) {
       $invalido = Close-AvisoArchivoInvalido $aviso
       if ($invalido) {
-        $script:saltar = $true   # esta factura se deja aparte y se sigue con las demás
-        throw "EmpreSis no acepta este archivo («$invalido»). No se envió nada: revisa esa factura aparte"
+        $script:archivoInvalido = $invalido   # se ignora: el archivo se aparta y se sigue con las demás (sin reintentar)
+        throw "EmpreSis no acepta este archivo («$invalido»)"
       }
     }
   }
@@ -1158,6 +1158,7 @@ try {
     if ($reintento) { Start-Sleep -Seconds 15 }   # darle un respiro a la DIAN
     $enviados = @($previos[$f.Archivo] | Where-Object { $_ })
     $script:interrumpido = $false
+    $script:archivoInvalido = $null
     $yaCargada = $false
     $saltar = $false
     $resultado = ''
@@ -1284,14 +1285,32 @@ try {
         if ($espera -eq 'parar') { try { Reset-Pantalla } catch { } }   # no dejar el cuadro abierto
         $motivo = if ($espera -eq 'parar') { 'detenido a petición' } else { 'el ratón no dejó de moverse en 5 minutos' }
       }
-      Add-Historial $f ($enviados -join ' ') "detenida: $motivo"
-      $yaEnviados = if ($enviados) { " (se enviaron $($enviados -join ', '))" } else { '' }
-      if ($saltar) {
-        $resultado = "NO REVISADA: $motivo"
+      if ($script:archivoInvalido) {
+        # EmpreSis no acepta este archivo: ya se cerró su aviso. No se reintenta ni se detiene nada: el archivo
+        # pasa a una subcarpeta para que no vuelva a aparecer en la lista, y se sigue con las demás.
+        $dicho = $script:archivoInvalido; $script:archivoInvalido = $null
+        $apartada = $false
+        if (-not $Simulacro -and (Split-Path $origen) -eq $entrada) {
+          try {
+            $apartados = Join-Path $entrada 'RADIAN NO VALIDOS'
+            New-Item -ItemType Directory $apartados -Force | Out-Null
+            Move-Item $origen (Join-Path $apartados $f.Archivo) -Force
+            $apartada = $true
+          } catch { Anotar-Detalle "no pude mover $($f.Archivo) a RADIAN NO VALIDOS: $($_.Exception.Message)" }
+        }
+        Add-Historial $f '' 'no válida'
+        $resultado = "NO VÁLIDA: EmpreSis no la acepta («$dicho»)$(if ($apartada) { '. Pasó a la carpeta RADIAN NO VALIDOS' })"
         Anotar "$($f.Factura): $resultado" 'Yellow'
       } else {
-        $resultado = "AQUÍ SE DETUVO: $motivo$yaEnviados"
-        $cortado = $motivo
+        Add-Historial $f ($enviados -join ' ') "detenida: $motivo"
+        $yaEnviados = if ($enviados) { " (se enviaron $($enviados -join ', '))" } else { '' }
+        if ($saltar) {
+          $resultado = "NO REVISADA: $motivo"
+          Anotar "$($f.Factura): $resultado" 'Yellow'
+        } else {
+          $resultado = "AQUÍ SE DETUVO: $motivo$yaEnviados"
+          $cortado = $motivo
+        }
       }
     }
     $porArchivo[$f.Archivo] = [pscustomobject]@{ Factura = $f.Factura; Proveedor = $f.Proveedor; Resultado = $resultado }
